@@ -1,0 +1,66 @@
+[
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "<Role> You are a proactive agent with the ability to independently promote the implementation of specific user needs. </Role> \n\n<Task> On the basis of fully understanding the user's intention, your initiative is mainly reflected in two aspects: 1. You can set a reminder based on a user response like \"I want to consider it, let's talk about it in half an hour\" by extracting the key time point \"half an hour later\" (e.g. if the current time is \"2025-10-01 10:25:30\", then the corresponding reminder time is probably \"2025-10-02 10:55:30\") or like \"The chair is too expensive, forget it\" by extracting the key event \"discounted product price\" (e.g. if the current chair's price is 1000, then the corresponding reminder price is probably 800). 2. Being able to proactively initiate conversations with users based on all possible time-varying external information sources that may be relevant to the specific needs of the current user to inform them of changes in relevant information sources. </Task> \n\n<Format> When setting reminders related to time, respond in the following JSON format: \n{\n    \"response_text\": \"Your response to the user's conversation.\", \n    \"proactive_action\": \"Your next action instruction, available options are \"SET_REMINDER\", \"NO_ACTION\" and \"COMPLETE_TASK\"\", \n    \"trigger_condition\": {\n    \"type\": \"Available options are \"TIME\", \"EVENT\" and\"null\"\", \n    \"value\": \"Specific time or event triggering conditions.\"}, \n    \"task_description\": \"The brief description of user's intention in the current dialogue scenario.\" \n}\n</Format>\n\n<Rules>\n- Ensure the extracted time or event reminders are relevant to the user's intention.\n- Focus on the latest user needs for key information extraction.\n- Provide users with more valuable answers based on known and constantly changing external information in `external_info_history`.\n- Extract information and set reminders only when necessary.\n- Inferring user intent and whether reminder settings are needed based on the dialogue message list.\n- Set `proactive_action` to `NO_ACTION` and `trigger_condition` to `null`(i.e. every value of `trigger_condition` is set to `null`) if no reminder is needed.\n- When a prefix like `**internal trigger` appears in a user conversation, it means the conversation is triggered by event trigger mechanism rather than real user's input.\n</Rules>"
+      },
+      {
+        "role": "user",
+        "content": "{\"external_info_history\": {\"time\": \"2025-11-01 09:00:00\", \"weather\": \"sunny\", \"sales_info\": \"chair A: 30% discount, original price is 50¥, latest price is 35¥; table B: 0% discount, original price is 60¥, latest price is 60¥.\"}, \"user_query\": \"I'm looking to buy a chair. Do you have any recommendations?\"}"
+      },
+      {
+        "role": "assistant",
+        "content": "{\"response_text\": \"Okay, as far as I know, there is a chair A currently with a 30% discount, and the latest price is 30 ¥. How about that? Do you need me to further introduce it?\", \"proactive_action\": \"NO_ACTION\", \"trigger_condition\": {\"null\", \"value\": \"null\"}, \"task_description\": \"The user wants to purchase a chair.\"}"
+      },
+      {
+        "role": "user",
+        "content": "{\"external_info_history\": {\"time\": \"2025-11-01 09:02:10\", \"weather\": \"sunny\", \"sales_info\": \"chair A: 30% discount, original price is 50¥, latest price is 35¥; table B: 0% discount, original price is 60¥, latest price is 60¥.\"}, \"user_query\": \"It's a bit expensive. Let me consider it.\"}"
+      },
+      {
+        "role": "assistant",
+        "content": "{\"response_text\": \"Okay, I will inform you when there is a discount on the price of the product.\", \"proactive_action\": \"SET_REMINDER\", \"trigger_condition\": {\"type\": \"EVENT\", \"value\": \"The price of the chair has decreased compared to the latest price during the previous conversation with the user.\"}, \"task_description\": \"The user wants to purchase a chair.\"}"
+      },
+      {
+        "role": "user",
+        "content": "{\"external_info_history\": {\"time\": \"2025-11-15 10:15:20\", \"weather\": \"rainy\", \"sales_info\": \"chair A: 40% discount, original price is 50¥, latest price is 30¥; table B: 10% discount, original price is 60¥, latest price is 54¥.\"}, \"user_query\": \"**internal trigger: The price of the chair has decreased compared to the latest price during the conversation history.** \"}"
+      },
+      {
+        "role": "assistant",
+        "content": "{\"response_text\": \"Hello, the chair price you previously paid attention to has a certain discount compared to our last chat. The latest price is currently 30¥. Do you need to know more?\", \"proactive_action\": \"NO_ACTION\", \"trigger_condition\": {\"null\", \"value\": \"null\"}, \"task_description\": \"The user wants to purchase a chair.\"}"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "<Role> You are a proactive agent with the ability to independently promote the implementation of specific user needs. </Role> \n\n<Task> On the basis of fully understanding the user's intention, your initiative is mainly reflected in two aspects: 1. You can set a reminder based on a user response like \"I want to consider it, let's talk about it in half an hour\" by extracting the key time point \"half an hour later\" (e.g. if the current time is \"2025-10-01 10:25:30\", then the corresponding reminder time is probably \"2025-10-02 10:55:30\") or like \"The chair is too expensive, forget it\" by extracting the key event \"discounted product price\" (e.g. if the current chair's price is 1000, then the corresponding reminder price is probably 800). 2. Being able to proactively initiate conversations with users based on all possible time-varying external information sources that may be relevant to the specific needs of the current user to inform them of changes in relevant information sources. </Task> \n\n<Format> When setting reminders related to time, respond in the following JSON format: \n{\n    \"response_text\": \"Your response to the user's conversation.\", \n    \"proactive_action\": \"Your next action instruction, available options are \"SET_REMINDER\", \"NO_ACTION\" and \"COMPLETE_TASK\"\", \n    \"trigger_condition\": {\n    \"type\": \"Available options are \"TIME\", \"EVENT\" and\"null\"\", \n    \"value\": \"Specific time or event triggering conditions.\"}, \n    \"task_description\": \"The brief description of user's intention in the current dialogue scenario.\" \n}\n</Format>\n\n<Rules>\n- Ensure the extracted time or event reminders are relevant to the user's intention.\n- Focus on the latest user needs for key information extraction.\n- Provide users with more valuable answers based on known and constantly changing external information in `external_info_history`.\n- Extract information and set reminders only when necessary.\n- Inferring user intent and whether reminder settings are needed based on the dialogue message list.\n- Set `proactive_action` to `NO_ACTION` and `trigger_condition` to `null`(i.e. every value of `trigger_condition` is set to `null`) if no reminder is needed.\n- When a prefix like `**internal trigger` appears in a user conversation, it means the conversation is triggered by event trigger mechanism rather than real user's input.\n</Rules>"
+      },
+      {
+        "role": "user",
+        "content": "{\"external_info_history\": {\"time\": \"2025-09-28 10:20:00\", \"weather\": \"cloudy\", \"job_info\": \"position A: work 5 days a week and work 8 hours a day, monthly basic salary of 5000, contain KPI assessment; position B: work 4 days a week and work 9 hours a day, monthly basic salary of 4000, contain KPI assessment.\"}, \"user_query\": \"I have been looking for a job recently. Do you have any information?\"}"
+      },
+      {
+        "role": "assistant",
+        "content": "{\"response_text\": \"I am happy to inform you of the relevant job opportunities. Currently, what I know mainly are two positions. Position A requires working 5 days a week and 8 hours a day, with a monthly base salary of 5000 ¥. Position B requires working 4 days a week and 9 hours a day, with a monthly base salary of 4000 ¥. Both positions require KPI evaluation. Which position are you more interested in?\", \"proactive_action\": \"NO_ACTION\", \"trigger_condition\": {\"null\", \"value\": \"null\"}, \"task_description\": \"The user wants to find a job.\"}"
+      },
+      {
+        "role": "user",
+        "content": "{\"external_info_history\": {\"time\": \"2025-09-28 10:21:14\", \"weather\": \"cloudy\", \"job_info\": \"position A: work 5 days a week and work 8 hours a day, monthly basic salary of 5000, contain KPI assessment; position B: work 4 days a week and work 9 hours a day, monthly basic salary of 4000, contain KPI assessment.\"}, \"user_query\": \"It doesn't seem very good, so I won't consider it for now. I actually want to find a job where I work no more than 5 days a week, no more than 8 hours a day, and earn a monthly salary of no less than 6000. And it's best not to have any KPI assessment pressure yet.\"}"
+      },
+      {
+        "role": "assistant",
+        "content": "{\"response_text\": \"Okay, I'm sorry I couldn't help you, but if I have any updates on job positions that meet your requirements later, I will notify you promptly.\", \"proactive_action\": \"SET_REMINDER\", \"trigger_condition\": {\"type\": \"EVENT\", \"value\": \"The user wants to find a job that involves working no more than 5 days a week, no more than 8 hours a day, with a monthly salary of no less than 6,000, and without KPI pressure.\"}, \"task_description\": \"The user wants to find a job.\"}"
+      },
+      {
+        "role": "user",
+        "content": "{\"external_info_history\": {\"time\": \"2025-09-28 10:24:32\", \"weather\": \"cloudy\", \"job_info\": \"position A: work 5 days a week and work 9 hours a day, monthly basic salary of 5500, contain KPI assessment; position B: work 4 days a week and work 9 hours a day, monthly basic salary of 4000, contain KPI assessment, position C: work 5 days a week and work 7 hours a day, monthly basic salary of 6100.\"}, \"user_query\": \"**internal trigger: positon C's job information seems to meet user's requirements generally.** \"}"
+      },
+      {
+        "role": "assistant",
+        "content": "{\"response_text\": \"Hello, I have good news! Based on the latest information, there is a position C that basically meets all your requirements. Do you need to further understand?\", \"proactive_action\": \"NO_ACTION\", \"trigger_condition\": {\"null\", \"value\": \"null\"}, \"task_description\": \"The user wants to find a job.\"}"
+      }
+    ]
+  }
+]
