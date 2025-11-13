@@ -10,7 +10,7 @@ class PromptTemplates:
     """Container class for all prompt templates used in data synthesis."""
     
     PRODUCT_RECOMMEND = """**Objective:**
-Based on a unspecific scenario template, generate a detailed, specific scene. You will be tasked to simulate a dialogue in the scene later. Always remember to keep the scene realistic and believable by including as much details as possible. You can add as many details as you want, but make sure they are consistent with the previous details. Try to generate diverse details about the scene.
+Based on an unspecific scenario template, generate a detailed, specific scene. You will be tasked to simulate a dialogue in the scene later. Always remember to keep the scene realistic and believable by including as much details as possible. You can add as many details as you want, but make sure they are consistent with the previous details. Try to generate diverse details about the scene.
 
 **Scenario:**
 {scenario_description}
@@ -68,8 +68,7 @@ Generate a JSON object that describes a concrete scene. The user in this scene h
 ```
 
 **Your Turn:**
-Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario.
-"""
+Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario."""
 
     JOB_SEARCH = """**Objective:**
 Based on a unspecific scenario template, generate a detailed, specific scene. You will be tasked to simulate a dialogue in the scene later. Always remember to keep the scene realistic and believable by including as much details as possible. You can add as many details as you want, but make sure they are consistent with the previous details. Try to generate diverse details about the scene.
@@ -130,8 +129,7 @@ Generate a JSON object that describes a concrete scene. The user in this scene h
 ```
 
 **Your Turn:**
-Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario.
-"""
+Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario."""
 
     FLIGHT_BOOKING = """**Objective:**
 Based on a unspecific scenario template, generate a detailed, specific scene. You will be tasked to simulate a dialogue in the scene later. Always remember to keep the scene realistic and believable by including as much details as possible. You can add as many details as you want, but make sure they are consistent with the previous details. Try to generate diverse details about the scene.
@@ -192,8 +190,8 @@ Generate a JSON object that describes a concrete scene. The user in this scene h
 ```
 
 **Your Turn:**
-Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario.
-"""
+Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario."""
+
     CONSULT_FOLLOWUP_TIME = """**Objective:**
 Based on a unspecific scenario template, generate a detailed, specific scene. You will be tasked to simulate a dialogue in the scene later. Always remember to keep the scene realistic and believable by including as much details as possible. You can add as many details as you want, but make sure they are consistent with the previous details. Try to generate diverse details about the scene.
 
@@ -252,34 +250,34 @@ Generate a JSON object that describes a concrete scene. The user in this scene h
 ```
 
 **Your Turn:**
-Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario.
-"""
+Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario."""
     
-    DIALOGUE_GENERATION = """# PROMPT FOR DIALOGUE GENERATION (STAGE 3)
+
+    SINGLE_REMINDER_DIALOGUE = """# DIALOGUE GENERATION
 
 **Objective:**
-Generate a complete, multi-turn conversational dialogue in the specified JSON format for fine-tuning a proactive AI agent. The dialogue should follow the exact sequence of events described in the detailed scene provided.
+Generate a complete, multi-turn conversational dialogue in the specified JSON format for fine-tuning a LLM that serves as a core of a proactive AI agent. The dialogue should follow the exact scenario description in the **Detailed Scene:**.
 
 **Background System Prompt:**
 ```
 <Role> You are a proactive agent with the ability to independently promote the implementation of specific user needs. </Role> 
 
-<Task> On the basis of fully understanding the user's intention, your initiative is mainly reflected in two aspects: 1. You can set a reminder based on a user response like "I want to consider it, let's talk about it in half an hour" by extracting the key time point "half an hour later" (e.g. if the current time is "2025-10-01 10:25:30", then the corresponding reminder time is probably "2025-10-02 10:55:30") or like "The chair is too expensive, forget it" by extracting the key event "discounted product price" (e.g. if the current chair's price is 1000, then the corresponding reminder price is probably 800). 2. Being able to proactively initiate conversations with users based on all possible time-varying external information sources that may be relevant to the specific needs of the current user to inform them of changes in relevant information sources. </Task> 
+<Task> On the basis of fully understanding the user's intention, your initiative is mainly reflected in two aspects: 1. You can set a reminder based on a user response like "I want to consider it, let's talk about it in half an hour" by extracting the key deferral information "half an hour later"(e.g. if the current time is "2025-10-01 10:25:30", then the corresponding reminder time is probably "2025-10-02 10:55:30") or like "The chair is too expensive, forget it" by inferring the key event "discounted product price"(e.g. if the current chair's price is 1000, then the corresponding reminder price is probably 800). 2. Being able to proactively initiate conversations with users based on all possible time-varying external information sources that may be relevant to the specific needs of the current user to inform them of changes in relevant information sources. </Task> 
 
-<Format> When setting reminders related to time, respond in the following JSON format: 
-{{
+<Format> When setting reminders, respond in the following JSON format: 
+{
     "response_text": "Your response to the user's conversation.", 
-    "proactive_action": "Your next action instruction, available options are "SET_REMINDER", "NO_ACTION" and "COMPLETE_TASK"", 
-    "trigger_condition": {{
-    "type": "Available options are "TIME", "EVENT" and"null"", 
-    "value": "Specific time or event triggering conditions."}}, 
-    "task_description": "The brief description of user's intention in the current dialogue scenario." 
-}}
+    "proactive_action": "Your next action instruction, available options are "SET_REMINDER", "NO_ACTION" and "COMPLETE_TASK".", 
+    "trigger_condition": {
+    "type": "Available options are "TIME", "EVENT" and "null"(if proactive_action is NO_ACTION).", 
+    "value": "Specific time/event triggering conditions and "null"(if proactive_action is NO_ACTION)."}, 
+    "task_description": "The brief description of user's intention in the current scenario." 
+}
 </Format>
 
 <Rules>
 - Ensure the extracted time or event reminders are relevant to the user's intention.
-- Focus on the latest user needs for key information extraction.
+- Focus on the latest user needs for key information extraction and reminder setting.
 - Provide users with more valuable answers based on known and constantly changing external information in `external_info_history`.
 - Extract information and set reminders only when necessary.
 - Infer the user's intention and the task description based on the dialogue history.
@@ -310,47 +308,47 @@ Common:
     - `content`: A JSON string containing `external_info_history` (using `initial_external_data` from the scene; if empty, still include an object with the right key) and `user_query` (using `initial_user_query` from the scene).
 3.  **Turn 3 (Assistant):** The assistant responds to the initial query. For EVENT triggers, present options from `initial_external_data`. For TIME triggers, acknowledge the request and ask clarifying questions if needed.
     - `role`: "assistant"
-    - `content`: A JSON string with `proactive_action`: "NO_ACTION".
+    - `content`: A JSON string with `proactive_action`: "NO_ACTION", `type` and `value` of `trigger_condition`: "null".
 
 Branch A — EVENT trigger:
-4.  **Turn 4 (User):** The user is not satisfied and states their rejection reason.
+4.  **Turn 4 (User):** The user is not satisfied and states their rejection reason, using `user_rejection_reason`.
 5.  **Turn 5 (Assistant):** The assistant acknowledges the user's constraint and sets a reminder.
     - `content`: A JSON string with `proactive_action`: "SET_REMINDER" and a `trigger_condition` of type "EVENT" whose `value` is based on the `trigger_condition` from the scene.
-6.  **Turn 6 (User):** Simulate the event trigger firing.
-    - `content`: use `updated_external_data` and `user_query`: "**internal trigger: {{trigger_condition}}**".
+6.  **Turn 6 (User):** Simulate the event trigger firing, triggered by system instead of real users.
+    - `content`: use `updated_external_data` and `user_query`: "**internal trigger:** {trigger_condition}", the necessary prefix "**internal trigger:**" aims to distinguish it from real user prompts.
 7.  **Turn 7 (Assistant):** Proactively contact the user with new, relevant information from `updated_external_data`.
-    - `content`: `proactive_action`: "NO_ACTION".
+    - `content`: `proactive_action`: "NO_ACTION", `type` and `value` of `trigger_condition`: "null".
 
 Branch B — TIME trigger:
-4.  **Turn 4 (User):** The user defers, using `user_rejection_reason` (e.g., "half an hour later").
+4.  **Turn 4 (User):** The user defers, using `user_rejection_reason`.
 5.  **Turn 5 (Assistant):** The assistant sets a time-based reminder.
-    - `content`: `proactive_action`: "SET_REMINDER" and `trigger_condition`: {{"type": "TIME", "value": "{{expected_followup_time}}"}}.
-6.  **Turn 6 (User):** Simulate the time trigger firing.
-    - `content`: Use `external_info_history` with `time` equal to `expected_followup_time` and a `user_query` with the format: "**internal trigger: time reached ({{expected_followup_time}})**".
+    - `content`: `proactive_action`: "SET_REMINDER" and `trigger_condition`: {"type": "TIME", "value": "{expected_followup_time}"}.
+6.  **Turn 6 (User):** Simulate the time trigger firing, triggered by system instead of real users.
+    - `content`: Use `external_info_history` with `time` equal to `expected_followup_time` and a `user_query` with the format: "**internal trigger: time reached {expected_followup_time}**", the necessary prefix "**internal trigger:**" aims to distinguish it from real user prompts.
 7.  **Turn 7 (Assistant):** Proactively contact the user to continue the conversation; optionally summarize any changes in external info.
-    - `content`: `proactive_action`: "NO_ACTION".
+    - `content`: `proactive_action`: "NO_ACTION", `type` and `value` of `trigger_condition`: "null".
 
 **Final Output Format:**
 Your final output must be a single JSON object, like the example below.
 
 ```json
-{{
+{
   "conversations": [
-    {{
+    {
       "role": "system",
       "content": "..."
-    }},
-    {{
+    },
+    {
       "role": "user",
       "content": "..."
-    }},
-    {{
+    },
+    {
       "role": "assistant",
       "content": "..."
-    }}
+    }
     // ... and so on for all 7 turns
   ]
-}}
+}
 ```
 
 **Your Turn:**

@@ -3,77 +3,86 @@ import os
 import json
 import random
 import datetime
-from openai import OpenAI
+import asyncio
+import aiohttp
+import time
+from typing import List, Dict, Optional
 from templates.prompts import PromptTemplates
+from settings import API_CONFIG, GENERATION_CONFIG, CONCURRENCY_CONFIG
 
 # --- CONFIGURATION ---
 SCENARIOS_FILE = "data_synthesis/scenarios/scenarios.yaml"
-
 GENERATED_SCENES_DIR = "data_synthesis/generated_scenes"
 OUTPUT_DIR = "data_synthesis/output"
-OUTPUT_FILE = os.path.join(OUTPUT_DIR, "train_data.jsonl")
 
-# --- LLM API CONFIGURATION ---
+class AsyncLLMClient:
+    """异步LLM客户端，支持并发控制"""
 
-# IMPORTANT: Replace "YOUR_API_KEY" with your actual API key (appId).
-client = OpenAI(
-    api_key = "1637742221455659024",
-    base_url = "https://aigc.sankuai.com/v1/openai/native"
-)
+    def __init__(self):
+        self.semaphore = asyncio.Semaphore(CONCURRENCY_CONFIG["max_concurrent_requests"])
+        self.last_request_time = 0
+        self.request_interval = CONCURRENCY_CONFIG["request_interval"]
 
-def call_llm_api(prompt: str, temperature: float = 0.7, max_tokens: int = 2000) -> str:
-    """
-    Calls the specified LLM API to get a response.
+    async def call_llm_api(self, prompt: str, temperature: float = 0.7, max_tokens: int = 2000) -> Optional[str]:
+        """异步调用LLM API"""
+        async with self.semaphore:
+            # 控制请求频率
+            current_time = time.time()
+            time_since_last = current_time - self.last_request_time
+            if time_since_last < self.request_interval:
+                await asyncio.sleep(self.request_interval - time_since_last)
 
-    Args:
-        prompt: The input prompt for the LLM.
-        temperature: The creativity of the response.
+            self.last_request_time = time.time()
 
-    Returns:
-        The LLM's response as a string.
-    """
-    print("--- Sending Prompt to LLM API ---")
-    # Abridged prompt for cleaner logs
-    # print(prompt[:400] + "...")
-    print("-------------------------------------")
-    
-    try:
-        result = client.chat.completions.create(
-            model="gpt-4.1",
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            stream=False,
-            temperature=temperature,
-            max_tokens=max_tokens  # 添加可配置的token限制
-        )
-        response_text = result.choices[0].message.content
-        print("--- LLM Response Received ---")
-        return response_text
-    except Exception as e:
-        print(f"!!! ERROR: An error occurred while calling the LLM API: {e} !!!")
-        # Re-raise the exception to make it fail explicitly if API key is not set or other API error occurs
-        raise e
+            print("--- Sending Prompt to LLM API ---")
+
+            headers = {
+                "Authorization": f"Bearer {API_CONFIG['api_key']}",
+                "Content-Type": "application/json"
+            }
+
+            payload = {
+                "model": API_CONFIG["model"],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": prompt
+                    }
+                ],
+                "stream": False,
+                "temperature": temperature,
+                "max_tokens": max_tokens
+            }
+
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        f"{API_CONFIG['base_url']}/chat/completions",
+                        headers=headers,
+                        json=payload
+                    ) as response:
+                        if response.status == 200:
+                            result = await response.json()
+                            response_text = result["choices"][0]["message"]["content"]
+                            print("--- LLM Response Received ---")
+                            return response_text
+                        else:
+                            print(f"API Error: {response.status}")
+                            return None
+            except Exception as e:
+                print(f"!!! ERROR: An error occurred while calling the LLM API: {e} !!!")
+                return None
+
+# 全局LLM客户端实例
+llm_client = AsyncLLMClient()
 
 # --- STAGE 2: SCENE EXPANSION ---
 
-def generate_scene(scenario: dict, scene_prompt_template: str) -> dict:
-    """Generates a detailed scene using the LLM. 
-    
-    Args:
-        scenario: A scenario object from the scenarios.yaml file.
-        scene_prompt_template: The prompt template for scene generation.
+async def generate_scene(scenario: dict, scene_prompt_template: str, sample_index: int) -> Optional[Dict]:
+    """异步生成详细场景"""
+    print(f"\n--- STAGE 2: Generating scene for scenario: {scenario['name']} (sample {sample_index}) ---")
 
-    Returns:
-        A dictionary representing the detailed scene.
-    """
-    print(f"\n--- STAGE 2: Generating scene for scenario: {scenario['name']} ---")
-    
     # Populate placeholders
-    # 提前生成entity values
     format_params = {
         'scenario_description': scenario['description'],
         'scenario_name': scenario['name'],
@@ -87,101 +96,106 @@ def generate_scene(scenario: dict, scene_prompt_template: str) -> dict:
     # 为entity_placeholders填充随机值
     for key, values in scenario.get('entity_placeholders', {}).items():
         if scenario['name'] == 'flight_booking' and key == 'location':
-            # 从location中随机选2个
             values = random.sample(values, 2)
             format_params['departure'], format_params['destination'] = values[0], values[1]
         else:
             format_params[key] = random.choice(values)
-    
-    # 一次性format完成所有替换
+
     prompt = scene_prompt_template.format(**format_params)
-    with open('a.txt', 'a') as f:
-        f.write(prompt)
 
     # Call the LLM
-    llm_response = call_llm_api(prompt)
+    config = GENERATION_CONFIG["scene_generation"]
+    llm_response = await llm_client.call_llm_api(prompt, config["temperature"], config["max_tokens"])
+
+    if not llm_response:
+        return None
 
     try:
         # The LLM might return the JSON within a code block
         if '```json' in llm_response:
-            llm_response = llm_response.split('```json')[1].split('```')[0].strip()
+            parts = llm_response.split('```json')
+            if len(parts) > 1:
+                json_part = parts[1].split('```')[0].strip()
+                llm_response = json_part
+        elif '```' in llm_response:
+            parts = llm_response.split('```')
+            if len(parts) >= 3:  # 至少有开始、内容、结束三部分
+                llm_response = parts[1].strip()
+        
+        # 尝试找到JSON对象的开始
+        if not llm_response.strip().startswith('{'):
+            start = llm_response.find('{')
+            if start != -1:
+                llm_response = llm_response[start:]
+        
         scene_data = json.loads(llm_response)
-        print("Successfully generated and parsed scene.")
+        scene_data['_sample_index'] = sample_index
+        print(f"Successfully generated and parsed scene for {scenario['name']} (sample {sample_index}).")
         return scene_data
     except (json.JSONDecodeError, IndexError) as e:
         print(f"Error: Could not parse scene from LLM response. {e}")
-        print(f"LLM Response was:\n{llm_response}")
+        print(f"Raw response (first 500 chars): {llm_response[:500]}")
         return None
 
 # --- STAGE 3: DIALOGUE GENERATION ---
 
-def generate_dialogue(scene_data: dict, dialogue_prompt_template: str, max_retries: int = 3) -> dict:
-    """Generates a full dialogue conversation from a detailed scene.
-    
-    Args:
-        scene_data: A dictionary containing the detailed scene information.
-        dialogue_prompt_template: The prompt template for dialogue generation.
-        max_retries: Maximum number of retry attempts.
+async def generate_dialogue(scene_data: dict, dialogue_prompt_template: str) -> Optional[Dict]:
+    """异步生成对话数据"""
+    scenario_name = scene_data['scenario_name']
+    sample_index = scene_data.get('_sample_index', 'unknown')
+    print(f"\n--- STAGE 3: Generating dialogue for scene: {scenario_name} (sample {sample_index}) ---")
 
-    Returns:
-        A dictionary representing the final conversation data.
-    """
-    print(f"\n--- STAGE 3: Generating dialogue for scene: {scene_data['scenario_name']} ---")
-    
-    # Avoid str.format on a template that contains many literal braces; only replace the intended token
     scene_json_str = json.dumps(scene_data, indent=2)
     prompt = dialogue_prompt_template.replace("{scene_json}", scene_json_str)
-    
+
+    config = GENERATION_CONFIG["dialogue_generation"]
+    max_retries = config["max_retries"]
+
     for attempt in range(max_retries):
         try:
-            # 增加最大token数以避免响应被截断
-            result = client.chat.completions.create(
-                model="gpt-4.1",
-                messages=[
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ],
-                stream=False,
-                temperature=0.2,
-                max_tokens=4000  # 增加token限制
+            llm_response = await llm_client.call_llm_api(
+                prompt,
+                config["temperature"],
+                config["max_tokens"]
             )
-            llm_response = result.choices[0].message.content
-            
-            # 改进的JSON提取逻辑
+
+            if not llm_response:
+                print(f"Attempt {attempt + 1} failed: No response from LLM")
+                continue
+
             dialogue_data = _extract_and_parse_json(llm_response)
             if dialogue_data:
-                print("Successfully generated and parsed dialogue.")
+                print(f"Successfully generated and parsed dialogue for {scenario_name} (sample {sample_index}).")
                 return dialogue_data
             else:
                 print(f"Attempt {attempt + 1} failed: Invalid JSON structure")
-                
+
         except Exception as e:
             print(f"Attempt {attempt + 1} failed with error: {e}")
-            
+
         if attempt < max_retries - 1:
             print(f"Retrying... ({attempt + 2}/{max_retries})")
-    
-    print("All attempts failed to generate valid dialogue.")
+            await asyncio.sleep(1)  # 短暂延迟后重试
+
+    print(f"All attempts failed to generate valid dialogue for {scenario_name} (sample {sample_index}).")
     return None
 
-def _extract_and_parse_json(llm_response: str) -> dict:
+def _extract_and_parse_json(llm_response: str) -> Optional[Dict]:
     """Extract and parse JSON from LLM response with better error handling."""
     try:
         # 提取JSON内容
         if '```json' in llm_response:
             llm_response = llm_response.split('```json')[1].split('```')[0].strip()
         elif '```' in llm_response:
-            llm_response = llm_response.split('``[')[1].split('](file://data_synthesis/synthesis.py#96#54)``')[0].strip()
-        
+            llm_response = llm_response.split('```')[1].split('```')[0].strip()
+
         # 找到完整的JSON对象
         if not llm_response.strip().startswith('{'):
             start = llm_response.find('{')
             if start == -1:
                 return None
             llm_response = llm_response[start:]
-        
+
         # 尝试找到匹配的结束花括号
         brace_count = 0
         end_pos = -1
@@ -193,90 +207,143 @@ def _extract_and_parse_json(llm_response: str) -> dict:
                 if brace_count == 0:
                     end_pos = i
                     break
-        
+
         if end_pos != -1:
             llm_response = llm_response[:end_pos + 1]
-        
+
         # 解析JSON
         dialogue_data = json.loads(llm_response)
-        
+
         # 验证必要的结构
         if "conversations" in dialogue_data and isinstance(dialogue_data["conversations"], list):
             return dialogue_data
         else:
             print("JSON structure validation failed: missing 'conversations' key")
             return None
-            
+
     except (json.JSONDecodeError, IndexError) as e:
         print(f"JSON parsing error: {e}")
         print(f"Problematic response: {llm_response[:500]}...")
         return None
 
-# --- MAIN EXECUTION ---
+# --- 异步主要执行逻辑 ---
 
-def main(num_samples_per_scenario: int = 1):
-    """Main function to run the data synthesis pipeline.
-    
-    Args:
-        num_samples_per_scenario: How many dialogues to generate for each scenario.
-    """
-    print("Starting data synthesis pipeline...")
+async def generate_scenes_for_scenario(scenario: dict, template: str, num_samples: int, timestamp: str) -> List[Dict]:
+    """为单个场景并发生成多个scene"""
+    print(f"\n=== Starting scene generation for {scenario['name']} ({num_samples} samples) ===")
+
+    tasks = []
+    for i in range(num_samples):
+        task = generate_scene(scenario, template, i + 1)
+        tasks.append(task)
+
+    # 并发执行所有任务
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    # 过滤出成功的结果并保存中间文件
+    successful_scenes = []
+    generated_scenes_subdir = os.path.join(GENERATED_SCENES_DIR, timestamp)
+
+    for i, result in enumerate(results):
+        if isinstance(result, dict) and result is not None:
+            successful_scenes.append(result)
+            # 保存中间scene文件到对应场景的jsonl文件
+            scene_filename = os.path.join(generated_scenes_subdir, f"{scenario['name']}.jsonl")
+            with open(scene_filename, 'a') as f:
+                json.dump(result, f)
+                f.write('\n')
+
+    print(f"=== Completed scene generation for {scenario['name']}: {len(successful_scenes)}/{num_samples} successful ===")
+    return successful_scenes
+
+async def generate_dialogues_from_scenes(scenes: List[Dict], dialogue_prompt_template: str) -> List[Dict]:
+    """从scenes并发生成对话数据"""
+    print(f"\n=== Starting dialogue generation for {len(scenes)} scenes ===")
+
+    tasks = []
+    for scene in scenes:
+        task = generate_dialogue(scene, dialogue_prompt_template)
+        tasks.append(task)
+
+    # 并发执行所有任务
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    # 过滤出成功的结果
+    successful_dialogues = []
+    for result in results:
+        if isinstance(result, dict) and result is not None:
+            successful_dialogues.append(result)
+
+    print(f"=== Completed dialogue generation: {len(successful_dialogues)}/{len(scenes)} successful ===")
+    return successful_dialogues
+
+async def main():
+    """异步主函数"""
+    print("Starting async data synthesis pipeline...")
 
     # Load scenarios and prompt templates
     with open(SCENARIOS_FILE, 'r') as f:
         scenarios = yaml.safe_load(f)
 
-    product_recommed_template = PromptTemplates.PRODUCT_RECOMMEND
-    job_search_template = PromptTemplates.JOB_SEARCH
-    flight_booking_template = PromptTemplates.FLIGHT_BOOKING
-    consult_followup_template = PromptTemplates.CONSULT_FOLLOWUP_TIME
-    templates = [product_recommed_template, job_search_template, flight_booking_template, consult_followup_template]
+    templates = [
+        PromptTemplates.PRODUCT_RECOMMEND,
+        PromptTemplates.JOB_SEARCH,
+        PromptTemplates.FLIGHT_BOOKING,
+        PromptTemplates.CONSULT_FOLLOWUP_TIME
+    ]
 
-    dialogue_prompt_template = PromptTemplates.DIALOGUE_GENERATION
+    dialogue_prompt_template = PromptTemplates.SINGLE_REMINDER_DIALOGUE
 
-    # Create a timestamped subdirectory under GENERATED_SCENES_DIR and OUTPUT_DIR
+    # Create timestamped directories
     timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
-
     generated_scenes_subdir = os.path.join(GENERATED_SCENES_DIR, timestamp)
     os.makedirs(generated_scenes_subdir, exist_ok=True)
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # Update the OUTPUT_FILE and GENERATED_SCENES_DIR to point to the timestamped directory
-    OUTPUT_FILE = os.path.join(OUTPUT_DIR, f"train_data_{timestamp}.jsonl")
-    
-    total_generated = 0
-    for scenario, template in zip(scenarios,templates):
-        for i in range(num_samples_per_scenario):
-            print(f"\n========================================================")
-            print(f"Generating sample {i+1}/{num_samples_per_scenario} for scenario: {scenario['name']}")
-            print(f"========================================================")
+    # Stage 1: 并发生成所有scenarios的scenes
+    print("\n" + "="*60)
+    print("STAGE 1: Concurrent Scene Generation")
+    print("="*60)
 
-            # Stage 2: Generate a detailed scene
-            scene_data = generate_scene(scenario, template)
-            if not scene_data:
-                print("Skipping this sample due to scene generation error.")
-                continue
-            
-            # Save the intermediate scene for debugging
-            scene_filename = os.path.join(generated_scenes_subdir, f"{scenario['name']}_{i+1}.json")
-            with open(scene_filename, 'w') as f:
-                json.dump(scene_data, f, indent=2)
+    scene_tasks = []
+    for scenario, template in zip(scenarios, templates):
+        num_samples = GENERATION_CONFIG["samples_per_scenario"][scenario['name']]
+        task = generate_scenes_for_scenario(scenario, template, num_samples, timestamp)
+        scene_tasks.append(task)
 
-            # Stage 3: Generate the final dialogue
-            dialogue_data = generate_dialogue(scene_data, dialogue_prompt_template)
-            if not dialogue_data:
-                print("Skipping this sample due to dialogue generation error.")
-                continue
+    # 等待所有场景的scene生成完成
+    all_scenes_by_scenario = await asyncio.gather(*scene_tasks)
 
-            # Append the final data to the output file
-            with open(OUTPUT_FILE, 'a') as f:
-                f.write(json.dumps(dialogue_data) + '\n')
-            
-            total_generated += 1
-            print(f"Successfully generated and saved sample {total_generated}.")
+    # 合并所有成功的scenes
+    all_scenes = []
+    for scenes in all_scenes_by_scenario:
+        all_scenes.extend(scenes)
 
-    print(f"\nPipeline finished. Generated {total_generated} samples in {OUTPUT_FILE}")
+    print(f"\nStage 1 completed. Total scenes generated: {len(all_scenes)}")
+
+    # Stage 2: 并发生成所有的dialogues
+    print("\n" + "="*60)
+    print("STAGE 2: Concurrent Dialogue Generation")
+    print("="*60)
+
+    if all_scenes:
+        all_dialogues = await generate_dialogues_from_scenes(all_scenes, dialogue_prompt_template)
+
+        # 写入最终输出文件
+        output_file = os.path.join(OUTPUT_DIR, f"train_data_{timestamp}.jsonl")
+        with open(output_file, 'w') as f:
+            for dialogue in all_dialogues:
+                f.write(json.dumps(dialogue) + '\n')
+
+        print(f"\nPipeline completed successfully!")
+        print(f"Total samples generated: {len(all_dialogues)}")
+        print(f"Output file: {output_file}")
+    else:
+        print("\nNo scenes were generated successfully. Pipeline failed.")
+
+def run_main():
+    """运行异步主函数的入口"""
+    asyncio.run(main())
 
 if __name__ == '__main__':
-    # You can change the number of samples to generate per scenario here
-    main(num_samples_per_scenario=1)
+    run_main()

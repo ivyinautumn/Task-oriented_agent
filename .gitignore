@@ -1,1 +1,9 @@
 .venv
+test.ipynb
+data_synthesis/generated_scenes
+data_synthesis/output
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
