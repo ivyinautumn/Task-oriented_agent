@@ -1,7 +1,8 @@
 .venv
 test.ipynb
 data_synthesis/generated_scenes
-data_synthesis/output
+data_synthesis/traindata
+data_synthesis/testdata
 __pycache__/
 *.pyc
 *.pyo

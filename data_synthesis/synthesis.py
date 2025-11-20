@@ -8,12 +8,14 @@ import aiohttp
 import time
 from typing import List, Dict, Optional
 from templates.prompts import PromptTemplates
-from settings import API_CONFIG, GENERATION_CONFIG, CONCURRENCY_CONFIG
+from settings import API_CONFIG, GENERATION_CONFIG, CONCURRENCY_CONFIG, STAGE_MODEL_CONFIG
 
 # --- CONFIGURATION ---
 SCENARIOS_FILE = "data_synthesis/scenarios/scenarios.yaml"
 GENERATED_SCENES_DIR = "data_synthesis/generated_scenes"
-OUTPUT_DIR = "data_synthesis/output"
+OUTPUT_DIR = "data_synthesis/traindata"
+# 评估记录文件路径
+EVAL_RECORD_FILE = "/Users/ivyinautumn/projects/Task-oriented_agent/data_synthesis/dialogue_evaluation"
 
 class AsyncLLMClient:
     """异步LLM客户端，支持并发控制"""
@@ -23,8 +25,16 @@ class AsyncLLMClient:
         self.last_request_time = 0
         self.request_interval = CONCURRENCY_CONFIG["request_interval"]
 
-    async def call_llm_api(self, prompt: str, temperature: float = 0.7, max_tokens: int = 2000) -> Optional[str]:
-        """异步调用LLM API"""
+    async def call_llm_api(self, prompt: str, temperature: float = 0.7, max_tokens: int = 2000, stage: str = None) -> Optional[str]:
+        """
+        异步调用LLM API
+        
+        Args:
+            prompt: 提示词
+            temperature: 温度
+            max_tokens: 最大token数
+            stage: 阶段标识，如果指定则使用STAGE_MODEL_CONFIG，否则使用API_CONFIG
+        """
         async with self.semaphore:
             # 控制请求频率
             current_time = time.time()
@@ -36,13 +46,19 @@ class AsyncLLMClient:
 
             print("--- Sending Prompt to LLM API ---")
 
+            # 根据stage选择配置
+            if stage and stage in STAGE_MODEL_CONFIG:
+                config = STAGE_MODEL_CONFIG[stage]
+            else:
+                config = API_CONFIG
+
             headers = {
-                "Authorization": f"Bearer {API_CONFIG['api_key']}",
+                "Authorization": f"Bearer {config['api_key']}",
                 "Content-Type": "application/json"
             }
 
             payload = {
-                "model": API_CONFIG["model"],
+                "model": config["model"],
                 "messages": [
                     {
                         "role": "user",
@@ -57,7 +73,7 @@ class AsyncLLMClient:
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        f"{API_CONFIG['base_url']}/chat/completions",
+                        f"{config['base_url']}/chat/completions",
                         headers=headers,
                         json=payload
                     ) as response:
@@ -81,7 +97,7 @@ llm_client = AsyncLLMClient()
 async def generate_scene(scenario: dict, scene_prompt_template: str, sample_index: int) -> Optional[Dict]:
     """异步生成详细场景"""
     print(f"\n--- STAGE 2: Generating scene for scenario: {scenario['name']} (sample {sample_index}) ---")
-
+    
     # Populate placeholders
     format_params = {
         'scenario_description': scenario['description'],
@@ -92,7 +108,7 @@ async def generate_scene(scenario: dict, scene_prompt_template: str, sample_inde
         'rejection_reason_template': scenario['rejection_reason_template'],
         'trigger_template': scenario['trigger_template']
     }
-
+    
     # 为entity_placeholders填充随机值
     for key, values in scenario.get('entity_placeholders', {}).items():
         if scenario['name'] == 'flight_booking' and key == 'location':
@@ -102,10 +118,15 @@ async def generate_scene(scenario: dict, scene_prompt_template: str, sample_inde
             format_params[key] = random.choice(values)
 
     prompt = scene_prompt_template.format(**format_params)
-
-    # Call the LLM
+    
+    # Call the LLM (使用scene_generation的模型配置)
     config = GENERATION_CONFIG["scene_generation"]
-    llm_response = await llm_client.call_llm_api(prompt, config["temperature"], config["max_tokens"])
+    llm_response = await llm_client.call_llm_api(
+        prompt, 
+        config["temperature"], 
+        config["max_tokens"],
+        stage="scene_generation"
+    )
 
     if not llm_response:
         return None
@@ -277,9 +298,15 @@ async def generate_dialogues_from_scenes(scenes: List[Dict], dialogue_prompt_tem
     print(f"=== Completed dialogue generation: {len(successful_dialogues)}/{len(scenes)} successful ===")
     return successful_dialogues
 
-async def main():
-    """异步主函数"""
+async def main(use_iterative: bool = False):
+    """
+    异步主函数
+    
+    Args:
+        use_iterative: 是否使用迭代式对话生成（默认False使用原方法）
+    """
     print("Starting async data synthesis pipeline...")
+    print(f"Dialogue generation mode: {'Iterative (with evaluation)' if use_iterative else 'Single-shot'}")
 
     # Load scenarios and prompt templates
     with open(SCENARIOS_FILE, 'r') as f:
@@ -297,6 +324,10 @@ async def main():
     # Create timestamped directories
     timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
     generated_scenes_subdir = os.path.join(GENERATED_SCENES_DIR, timestamp)
+
+    os.makedirs(EVAL_RECORD_FILE, exist_ok=True)
+    eval_record_file = os.path.join(EVAL_RECORD_FILE, f"eval_scores_{timestamp}.jsonl")
+
     os.makedirs(generated_scenes_subdir, exist_ok=True)
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -321,19 +352,29 @@ async def main():
 
     print(f"\nStage 1 completed. Total scenes generated: {len(all_scenes)}")
 
-    # Stage 2: 并发生成所有的dialogues
+    # Stage 2: 生成对话
     print("\n" + "="*60)
-    print("STAGE 2: Concurrent Dialogue Generation")
+    if use_iterative:
+        print("STAGE 2: Iterative Dialogue Generation (with Evaluation)")
+    else:
+        print("STAGE 2: Concurrent Dialogue Generation (Single-shot)")
     print("="*60)
 
     if all_scenes:
-        all_dialogues = await generate_dialogues_from_scenes(all_scenes, dialogue_prompt_template)
+        if use_iterative:
+            # 使用迭代式对话生成
+            from iterative_dialogue_synthesis import generate_dialogues_iteratively
+            all_dialogues = await generate_dialogues_iteratively(all_scenes, eval_record_file)
+        else:
+            # 使用原有的单次生成方法
+            all_dialogues = await generate_dialogues_from_scenes(all_scenes, dialogue_prompt_template)
 
         # 写入最终输出文件
-        output_file = os.path.join(OUTPUT_DIR, f"train_data_{timestamp}.jsonl")
-        with open(output_file, 'w') as f:
+        mode_suffix = "_iterative" if use_iterative else ""
+        output_file = os.path.join(OUTPUT_DIR, f"train_data_{timestamp}{mode_suffix}.jsonl")
+        with open(output_file, 'w', encoding='utf-8') as f:
             for dialogue in all_dialogues:
-                f.write(json.dumps(dialogue) + '\n')
+                f.write(json.dumps(dialogue, ensure_ascii=False) + '\n')
 
         print(f"\nPipeline completed successfully!")
         print(f"Total samples generated: {len(all_dialogues)}")
@@ -341,9 +382,19 @@ async def main():
     else:
         print("\nNo scenes were generated successfully. Pipeline failed.")
 
-def run_main():
-    """运行异步主函数的入口"""
-    asyncio.run(main())
+def run_main(use_iterative: bool = False):
+    """
+    运行异步主函数的入口
+    
+    Args:
+        use_iterative: 是否使用迭代式对话生成
+    """
+    asyncio.run(main(use_iterative=use_iterative))
 
 if __name__ == '__main__':
-    run_main()
+    import sys
+    # 检查命令行参数
+    use_iterative = '--iterative' in sys.argv or '-i' in sys.argv
+    if use_iterative:
+        print("Using iterative dialogue generation mode")
+    run_main(use_iterative=use_iterative)
