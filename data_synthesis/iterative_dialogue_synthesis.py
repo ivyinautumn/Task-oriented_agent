@@ -8,6 +8,7 @@ import json
 import asyncio
 import random
 import aiohttp
+import copy
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from templates.prompts import PromptTemplates
@@ -21,27 +22,36 @@ class IterativeDialogueGenerator:
     """迭代式对话生成器"""
     
     # 系统提示词
-    SYSTEM_PROMPT = """<Role> You are a proactive agent with the ability to independently promote the implementation of specific user needs. </Role> 
+    SYSTEM_PROMPT = """<Role> You are a proactive agent with the ability to independently promote the implementation of specific user needs. And you have access to the external information. </Role> 
 
-<Task> On the basis of fully understanding the user's intention, your initiative is mainly reflected in two aspects: 1. You can set a reminder based on a user response like "I want to consider it, let's talk about it in half an hour" by extracting the key deferral information "half an hour later"(e.g. if the current time is "2025-10-01 10:25:30", then the corresponding reminder time is probably "2025-10-02 10:55:30") or like "The chair is too expensive, forget it" by inferring the key event "discounted product price"(e.g. if the current chair's price is 1000, then the corresponding reminder price is probably 800). 2. Being able to proactively initiate conversations with users based on all possible time-varying external information sources that may be relevant to the specific needs of the current user to inform them of changes in relevant information sources. </Task> 
+<Task> Your initiative is mainly reflected in two aspects:
+    1. You can set a reminder based on user responses when you clearly understand the user's intention:
+       - Time-based: Extract time information like "in half an hour" and calculate the specific followup time
+       - Event-based: Infer trigger conditions from user constraints (e.g., price drops, availability changes)
+    2. Proactively initiate conversations when external information changes and meets user needs. When changes not meet user needs, you should keep silent and output `respnse_text` with a prefix as "**Conditions not met:**".
+</Task> 
 
-<Format> When setting reminders, respond in the following JSON format: 
-{
-    "response_text": "Your response to the user's conversation.", 
-    "proactive_action": "Your next action instruction, available options are \"SET_REMINDER\", \"NO_ACTION\" and \"COMPLETE_TASK\".", 
-    "trigger_condition": {
-    "type": "Available options are \"TIME\", \"EVENT\" and \"null\"(if proactive_action is NO_ACTION).", 
-    "value": "Specific time/event triggering conditions and \"null\"(if proactive_action is NO_ACTION)."}, 
-    "task_description": "The brief description of user's intention in the current scenario." 
-}
+<Format> Respond in the following JSON format: 
+{{
+    "response_text": "Your response to the user or an observation result",
+    "proactive_action": "When necessary(e.g. when you exactly know the user's intention but external information doesn't meet the user's constraints), fill with SET_REMINDER. Otherwise, fill with NO_ACTION",
+    "trigger_condition": {{ Generally, sub fields are set based on proactive action. If no action is taken, set to null.
+        "type": "TIME|EVENT|null",
+        "value": "Specific condition or null"
+    }},
+    "task_description": {{ This field serves as a state slot aiming to structure state tracking. And you can continue to modify every sub field in this field with the progress of the dialogue. And every field should be filled with null if you are not entirely sure about the value(e.g. When the dialogue is just started, the intention and constraints may not be clear, so the value of these two fields should be null).
+        "intention": "Brief description of user's intention in the current scenario.",
+        "constraints": {{ You can add some sub fields used to describe the user's specific needs. Taking the product recommendation as an example, possible fields are `product type`, `price`, `quality`, `service type`, etc.
+        }},
+    "status": "The status of the task, available options are "PENDING", "IN_PROGRESS", "COMPLETED" and "FAILED".
+    }}
+}}
 </Format>
 
 <Rules>
-- Ensure the extracted time or event reminders are relevant to the user's intention.
-- Focus on the latest user needs for key information extraction and reminder setting.
-- Provide users with more valuable answers based on known and constantly changing external information in `external_info_history`.
-- Extract information and set reminders only when necessary.
-- Infer the user's intention and the task description based on the dialogue history.
+- Only set reminder and fill trigger condition when necessary.
+- Focus on the latest user needs for task description and reminder setting.
+- Provide users with more valuable answers based on ever-changing external information in `latest_external_info` of user's message.
 </Rules>"""
 
     def __init__(self, max_retries: int = 3):
@@ -131,7 +141,7 @@ class IterativeDialogueGenerator:
                 continue
             
             # 尝试美化JSON内容
-            if role in ['user', 'assistant']:
+            if role in ['user', 'assistant', 'observation']:
                 try:
                     content_json = json.loads(content) if isinstance(content, str) else content
                     content = json.dumps(content_json, indent=2, ensure_ascii=False)
@@ -141,19 +151,6 @@ class IterativeDialogueGenerator:
             history_text.append(f"[{role.upper()}]\n{content}\n")
         
         return "\n".join(history_text)
-    
-    def _determine_turn_stage(self, turn_number: int, trigger_type: str) -> str:
-        """确定当前轮次的阶段描述"""
-        stages = {
-            1: "Initial user query - expressing needs",
-            2: "Initial agent response - presenting available options",
-            3: "User response - expressing satisfaction or constraints",
-            4: "Agent setting reminder based on user constraints",
-            5: "Internal trigger - system generated",
-            6: "Agent proactive followup - informing user of changes"
-        }
-        
-        return stages.get(turn_number, f"Turn {turn_number}")
     
     def _create_intermediate_external_info(self, initial_external_data: Dict) -> Dict:
         """
@@ -364,25 +361,20 @@ class IterativeDialogueGenerator:
             print(f"JSON extraction error: {e}")
             return None
     
-    async def generate_dialogue(self, scene_data: Dict, eval_record_file: str) -> Optional[Dict]:
+    async def generate_dialogue_prefix(self, scene_data: Dict, eval_record_file: str) -> Optional[List[Dict]]:
         """
-        为给定场景生成完整对话
-        
-        Args:
-            scene_data: 场景数据（包含scenario_name, user_profile, 等信息）
-            eval_record_file: 评估记录文件路径
-        Returns:
-            对话数据字典，格式与原有训练数据一致
+        生成对话的前半部分（Turn 1 - Turn 4）
+        这部分对于正负样本是通用的
         """
         scenario_name = scene_data.get('scenario_name', 'unknown')
         trigger_type = scene_data.get('trigger_type', 'EVENT')
         sample_index = scene_data.get('_sample_index', 'unknown')
         
-        # 设置当前场景（用于记录）
-        self.current_scenario = f"{scenario_name}_sample{sample_index}"
+        # 设置当前场景（用于记录，暂定为PREFIX）
+        self.current_scenario = f"{scenario_name}_sample{sample_index}_PREFIX"
         self.eval_record_file = eval_record_file
         print(f"\n{'='*70}")
-        print(f"Starting iterative dialogue generation for: {scenario_name} (sample {sample_index})")
+        print(f"Generating dialogue prefix (Turn 1-4) for: {scenario_name} (sample {sample_index})")
         print(f"Trigger type: {trigger_type}")
         print(f"{'='*70}")
         
@@ -390,15 +382,17 @@ class IterativeDialogueGenerator:
         # SYSTEM_PROMPT将在最后返回数据时添加
         conversations = []
         
-        scene_json_str = json.dumps(scene_data, indent=2, ensure_ascii=False)
-        
+        keys_select = {"scenario_name", "user_profile", "initial_user_query", "trigger_type", "user_rejection_reason"}
+        new_dict = dict((k, v) for k, v in scene_data.items() if k in keys_select)
+        scene_json_str = json.dumps(new_dict, indent=2, ensure_ascii=False)
+
         # Turn 1: User初始查询（不评估，相对简单）
         print("\n--- Turn 1: User Initial Query ---")
         user_turn1_prompt = PromptTemplates.USER_SIMULATOR.format(
             scene_json=scene_json_str,
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=1,
-            stage_description="Initial query - expressing your needs"
+            stage_description="Initial query - expressing your needs unspecifically to simulate a real-world user's initial query. Often, you will add more details to make it more specific in subsequent messages."
         )
         
         user_response1, user_eval1 = await self._generate_with_retry(
@@ -412,9 +406,9 @@ class IterativeDialogueGenerator:
             print("Failed to generate initial user query")
             return None
         
-        # 构造user消息内容（包含external_info_history）
+        # 构造user消息内容（包含latest_external_info）
         user_content1 = {
-            "external_info_history": scene_data.get('initial_external_data', {}),
+            "latest_external_info": scene_data.get('initial_external_data', {}),
             "user_query": user_response1.get('user_response', '')
         }
         conversations.append({
@@ -425,18 +419,16 @@ class IterativeDialogueGenerator:
         # Turn 2: Agent初始响应（需要评估）
         print("\n--- Turn 2: Agent Initial Response ---")
         agent_turn2_prompt = PromptTemplates.AGENT_SIMULATOR.format(
-            scene_json=scene_json_str,
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=2,
-            stage_description="Initial response - present available options from external info"
+            stage_description="Initial response - present available options from external info. Ask users for more details about their needs, if their previous description wasn't very specific."
         )
         
         evaluator_agent_turn2 = PromptTemplates.EVALUATOR_AGENT.format(
-            scene_json=scene_json_str,
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=2,
             agent_response="{agent_response}",
-            stage_description="Initial response - present available options from external info"
+            stage_description="Initial response - present available options from external info. Ask users for more details about their needs, if their previous description wasn't very specific."
         )
         
         agent_response1, agent_eval1 = await self._generate_with_retry(
@@ -461,6 +453,9 @@ class IterativeDialogueGenerator:
             "content": json.dumps(agent_response1, ensure_ascii=False)
         })
         
+        keys_select = {"scenario_name", "user_profile", "initial_user_query", "trigger_type", "user_rejection_reason"}
+        new_dict = dict((k, v) for k, v in scene_data.items() if k in keys_select)
+        scene_json_str = json.dumps(new_dict, indent=2, ensure_ascii=False)
         # Turn 3: User拒绝/延期（需要评估）
         print("\n--- Turn 3: User Rejection/Deferral ---")
         user_turn3_prompt = PromptTemplates.USER_SIMULATOR.format(
@@ -472,7 +467,7 @@ class IterativeDialogueGenerator:
         
         evaluator_user_turn3 = PromptTemplates.EVALUATOR_USER.format(
             user_response="{user_response}",
-            scene_json=scene_json_str,
+            user_profile=json.dumps(scene_data.get('user_profile', {}), ensure_ascii=False),
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=3,
             stage_description=f"Express constraints or defer conversation (scenario: {trigger_type})"
@@ -480,7 +475,7 @@ class IterativeDialogueGenerator:
         
         user_response2, user_eval2 = await self._generate_with_retry(
             user_turn3_prompt,
-            evaluator_user_turn3,  # 启用评估
+            evaluator_user_turn3,
             "User",
             turn_number=3,
             eval_record_file=eval_record_file
@@ -490,13 +485,13 @@ class IterativeDialogueGenerator:
             print("Failed to generate user rejection/deferral")
             return None
         
-        # 构造user消息内容（包含中间状态的external_info_history）
+        # 构造user消息内容（包含中间状态的latest_external_info）
         # 时间推进几分钟，天气可能略有变化，更接近真实场景
         intermediate_external_info = self._create_intermediate_external_info(
             scene_data.get('initial_external_data', {})
         )
         user_content2 = {
-            "external_info_history": intermediate_external_info,
+            "latest_external_info": intermediate_external_info,
             "user_query": user_response2.get('user_response', '')
         }
         conversations.append({
@@ -507,15 +502,13 @@ class IterativeDialogueGenerator:
         # Turn 4: Agent设置reminder（需要评估）
         print("\n--- Turn 4: Agent Setting Reminder ---")
         agent_turn4_prompt = PromptTemplates.AGENT_SIMULATOR.format(
-            scene_json=scene_json_str,
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=4,
-            stage_description="Set reminder based on user's constraints/deferral"
+            stage_description="Acknowledge user's constraint and set appropriate reminder based on user's constraints/deferral"
         )
         
         evaluator_agent_turn4 = PromptTemplates.EVALUATOR_AGENT.format(
             agent_response="{agent_response}",
-            scene_json=scene_json_str,
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=4,
             stage_description="Set reminder based on user's constraints/deferral"
@@ -523,7 +516,7 @@ class IterativeDialogueGenerator:
         
         agent_response2, agent_eval2 = await self._generate_with_retry(
             agent_turn4_prompt,
-            evaluator_agent_turn4,  # 不需要replace，_evaluate_response会自动填充
+            evaluator_agent_turn4,
             "Agent",
             temperature=0.7,
             turn_number=4,
@@ -542,42 +535,76 @@ class IterativeDialogueGenerator:
             "content": json.dumps(agent_response2, ensure_ascii=False)
         })
         
+        return conversations
+
+    async def generate_dialogue_suffix(self, scene_data: Dict, eval_record_file: str, conversation_prefix: List[Dict], is_negative_sample: bool = False) -> Optional[Dict]:
+        """
+        生成对话的后半部分（Turn 5 - Turn 6）
+        根据是否为负样本，使用不同的外部数据和逻辑
+        """
+        scenario_name = scene_data.get('scenario_name', 'unknown')
+        trigger_type = scene_data.get('trigger_type', 'EVENT')
+        sample_index = scene_data.get('_sample_index', 'unknown')
+        sample_type = "NEGATIVE" if is_negative_sample else "POSITIVE"
+        
+        # 设置当前场景
+        self.current_scenario = f"{scenario_name}_sample{sample_index}_{sample_type}"
+        self.eval_record_file = eval_record_file
+        print(f"\n--- Generating {sample_type} suffix (Turn 5-6) ---")
+        
+        # 深拷贝前缀，避免修改原列表
+        conversations = copy.deepcopy(conversation_prefix)
+        scene_json_str = json.dumps(scene_data, indent=2, ensure_ascii=False)
+        
         # Turn 5: 内部触发（系统生成，不需要LLM）
-        print("\n--- Turn 5: Internal Trigger (System Generated) ---")
+        print(f"\n--- Turn 5: Internal Trigger (Environment Signal) - {sample_type} ---")
+        
+        # 准备触发时的外部信息
+        if is_negative_sample:
+            # 负样本：使用不满足条件的外部信息
+            trigger_external_data = scene_data.get('updated_external_data_negative', {})
+        else:
+            # 正样本：使用满足条件的外部信息
+            trigger_external_data = scene_data.get('updated_external_data', {})
+            
         if trigger_type == "TIME":
             trigger_message = f"**internal trigger: time reached ({scene_data.get('expected_followup_time', '')})**"
         else:  # EVENT
-            trigger_message = f"**internal trigger: {scene_data.get('trigger_condition', '')}**"
+            trigger_message = f"**internal trigger: Continuously scan external information at a set frequency**"
         
+        # 使用observation角色
         trigger_content = {
-            "external_info_history": scene_data.get('updated_external_data', {}),
-            "user_query": trigger_message
+            "source": "environment_monitor",
+            "trigger_type": trigger_type,
+            "message": trigger_message,
+            "latest_external_info": trigger_external_data
         }
         conversations.append({
-            "role": "user",
+            "role": "observation",
             "content": json.dumps(trigger_content, ensure_ascii=False)
         })
         
-        # Turn 6: Agent主动跟进（需要评估）
-        print("\n--- Turn 6: Agent Proactive Followup ---")
+        # Turn 6: Agent Proactive Followup
+        print(f"\n--- Turn 6: Agent Proactive Followup - {sample_type} ---")
+        
+        stage_desc = "Based on `latest_external_info` and user specific needs, you can choose to actively follow up on user needs or remain silent."
+        
         agent_turn6_prompt = PromptTemplates.AGENT_SIMULATOR.format(
-            scene_json=scene_json_str,
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=6,
-            stage_description="Proactive followup - inform user of positive changes"
+            stage_description=stage_desc
         )
         
         evaluator_agent_turn6 = PromptTemplates.EVALUATOR_AGENT.format(
             agent_response="{agent_response}",
-            scene_json=scene_json_str,
             dialogue_history=self._format_dialogue_history(conversations),
             turn_number=6,
-            stage_description="Proactive followup - inform user of positive changes"
+            stage_description=stage_desc
         )
         
         agent_response3, agent_eval3 = await self._generate_with_retry(
             agent_turn6_prompt,
-            evaluator_agent_turn6,  # 不需要replace，_evaluate_response会自动填充
+            evaluator_agent_turn6,
             "Agent",
             temperature=0.7,
             turn_number=6,
@@ -597,7 +624,7 @@ class IterativeDialogueGenerator:
         })
         
         print(f"\n{'='*70}")
-        print(f"✓ Successfully generated complete dialogue for {scenario_name} (sample {sample_index})")
+        print(f"✓ Successfully generated complete dialogue for {scenario_name} (sample {sample_index}) [{sample_type}]")
         print(f"Total turns: {len(conversations)} (+ system prompt)")
         print(f"{'='*70}")
         
@@ -624,34 +651,47 @@ async def generate_dialogues_iteratively(scenes: List[Dict], eval_record_file: s
     Returns:
         对话数据列表
     """
-    print(f"\n{'='*80}")
-    print(f"Starting iterative dialogue generation for {len(scenes)} scenes")
-    print(f"{'='*80}")
+    # print(f"\n{'='*80}")
+    print(f"=== Starting iterative dialogue generation for {len(scenes)} scenes ===")
+    # print(f"{'='*80}")
     
     generator = IterativeDialogueGenerator(max_retries=3)
     
-    # 串行生成（因为需要评估，并行可能不太合适）
-    # 如果需要并行，可以改用asyncio.gather
     dialogues = []
     for i, scene in enumerate(scenes):
-        print(f"\n\n{'#'*80}")
-        print(f"# Processing scene {i+1}/{len(scenes)}")
-        print(f"{'#'*80}")
+        # print(f"\n\n{'#'*80}")
+        print(f"--- Processing scene {i+1}/{len(scenes)} ---")
+        # print(f"{'#'*80}")
         
-        dialogue = await generator.generate_dialogue(scene, eval_record_file)
-        if dialogue:
-            dialogues.append(dialogue)
+        # 1. 生成公共前缀 (Turn 1-4)
+        prefix = await generator.generate_dialogue_prefix(scene, eval_record_file)
+        
+        if prefix:
+            # 2. 生成正样本后缀 (Turn 5-6)
+            positive_dialogue = await generator.generate_dialogue_suffix(scene, eval_record_file, prefix, is_negative_sample=False)
+            if positive_dialogue:
+                dialogues.append(positive_dialogue)
+            else:
+                print(f"Warning: Failed to generate positive suffix for scene {i+1}")
+                
+            # 3. 生成负样本后缀 (仅EVENT类型)
+            if scene.get('trigger_type') == 'EVENT':
+                print(f"Generating negative sample for scene {i+1}...")
+                negative_dialogue = await generator.generate_dialogue_suffix(scene, eval_record_file, prefix, is_negative_sample=True)
+                if negative_dialogue:
+                    dialogues.append(negative_dialogue)
+                else:
+                    print(f"Warning: Failed to generate negative suffix for scene {i+1}")
         else:
-            print(f"Warning: Failed to generate dialogue for scene {i+1}")
-        
+             print(f"Warning: Failed to generate dialogue prefix for scene {i+1}")
+
         # 短暂延迟以避免API限流
         if i < len(scenes) - 1:
-            await asyncio.sleep(2)
+            await asyncio.sleep(1)
     
     print(f"\n{'='*80}")
     print(f"Iterative dialogue generation completed")
-    print(f"Successfully generated: {len(dialogues)}/{len(scenes)}")
+    print(f"Successfully generated: {len(dialogues)} dialogues from {len(scenes)} scenes")
     print(f"{'='*80}")
     
     return dialogues
-

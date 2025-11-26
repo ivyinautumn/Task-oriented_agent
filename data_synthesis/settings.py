@@ -46,10 +46,10 @@ STAGE_MODEL_CONFIG = {
 # 数据生成配置
 GENERATION_CONFIG = {
     "samples_per_scenario": {
-        "product_recommendation": 2,
-        "job_search": 2, 
-        "flight_booking": 2,
-        "consult_followup_time": 2
+        "product_recommendation": 1,
+        "job_search": 1, 
+        "flight_booking": 1,
+        "consult_followup_time": 1
     },
     # LLM生成参数
     "scene_generation": {
@@ -66,5 +66,5 @@ GENERATION_CONFIG = {
 # 并发控制配置
 CONCURRENCY_CONFIG = {
     "max_concurrent_requests": 25,  # 略小于30RPM以保险
-    "request_interval": 2.1  # 秒，确保不超过30RPM
+    "request_interval": 0  # 秒，确保不超过30RPM
 }
