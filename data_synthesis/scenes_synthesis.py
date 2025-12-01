@@ -29,8 +29,7 @@ async def generate_scene(scenario: dict, scene_prompt_template: str, sample_inde
         'task_description_template': scenario['task_description_template'],
         'initial_user_query_template': scenario['initial_user_query_template'],
         'external_info_key': scenario['external_info_key'],
-        'rejection_reason_template': scenario['rejection_reason_template'],
-        'trigger_template': scenario['trigger_template']
+        'rejection_reason_template': scenario['rejection_reason_template']
     }
     
     # 为entity_placeholders填充随机值

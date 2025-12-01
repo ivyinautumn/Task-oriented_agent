@@ -1,4 +1,3 @@
-
 - name: "product_recommendation"
   description: "A user is looking for a product, but the initial options are not satisfactory (e.g., due to price). The agent can sets a reminder to notify the user when a better option is available."
   task_description_template: "The user wants to purchase a {product_type}."
@@ -9,7 +8,6 @@
     service_type: ["general", "short-term", "long-term"]
   initial_user_query_template: "I'm looking to buy a {product_type}. Do you have any recommendations?"
   rejection_reason_template: "That's a bit too expensive for me. I'm looking for something under {price}."
-  trigger_template: "The price of the {product_type} drops below {price}."
 
 - name: "job_search"
   description: "A user is looking for a job with specific criteria that are not met by current listings. The agent sets a reminder for when a suitable job appears."
@@ -22,7 +20,6 @@
     job_type: ["full-time", "part-time", "contract"]
   initial_user_query_template: "I have been looking for a {job_title} position recently. Do you have any information?"
   rejection_reason_template: "The salary for these positions is not ideal. I'm looking for a monthly salary of at least {salary}."
-  trigger_template: "A {job_title} position with a monthly salary of at least {salary} becomes available."
 
 - name: "flight_booking"
   description: "A user wants to book a flight, but the current prices are too high. The agent sets a reminder to notify the user when the price drops."
@@ -36,7 +33,6 @@
     service_level: ["average", "mid to high", "premium"]
   initial_user_query_template: "I want to book a flight to {destination}. Are there any good deals?"
   rejection_reason_template: "That's more than I'm willing to spend. I'll wait until the price for a flight to {destination} is under {price}."
-  trigger_template: "The price for a flight to {destination} drops below {price}."
 
 - name: "consult_followup_time"
   description: "The user temporarily disregards the current task and explicitly requests to be contacted only after a specified time point. The agent sets a TIME reminder and initiates the conversation proactively upon reaching the designated time."
@@ -47,4 +43,3 @@
     defer_text: ["half an hour later", "tomorrow at 9:00", "next Monday morning", "in two hours"]
   initial_user_query_template: "I'm considering {topic}. Can you give me a quick overview?"
   rejection_reason_template: "I need some time to think. Let's talk about it again."
-  trigger_template: "Follow up."
