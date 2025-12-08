@@ -40,6 +40,18 @@ STAGE_MODEL_CONFIG = {
         "api_key": "1637742221455659024",
         "base_url": "https://aigc.sankuai.com/v1/openai/native",
         "model": "gpt-4.1"
+    },
+    # 测试阶段 - 被测试模型（可配置为不同的闭源模型）
+    "test_model": {
+        "api_key": "sk-c4cea7b6be984c5e82238b13d0e9aae5",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen3-235b-a22b-instruct-2507"  # 可替换为 gemini-2.5-pro 等其他模型
+    },
+    # vLLM本地模型配置（用于测试本地部署或微调后的模型）
+    "vllm_model": {
+        "api_key": "EMPTY",  # vLLM不需要真实的API key
+        "base_url": "http://localhost:8000/v1",
+        "model": "qwen3-8b"  # 模型名称，需与vLLM server中的一致
     }
 }
 
@@ -47,9 +59,9 @@ STAGE_MODEL_CONFIG = {
 GENERATION_CONFIG = {
     "samples_per_scenario": {
         "product_recommendation": 1,
-        "job_search": 1, 
-        "flight_booking": 1,
-        "consult_followup_time": 1
+        "job_search": 0, 
+        "flight_booking": 0,
+        "consult_followup_time": 0
     },
     # LLM生成参数
     "scene_generation": {
@@ -67,4 +79,23 @@ GENERATION_CONFIG = {
 CONCURRENCY_CONFIG = {
     "max_concurrent_requests": 25,  # 略小于30RPM以保险
     "request_interval": 0  # 秒，确保不超过30RPM
+}
+
+# vLLM 部署配置
+VLLM_CONFIG = {
+    "model_path": "/Users/ivyinautumn/projects/Task-oriented_agent/local_models/qwen3-8b",  # 本地模型权重路径
+    "host": "0.0.0.0",
+    "port": 8000,
+    "tensor_parallel_size": 1,  # GPU并行数量，根据实际GPU数量调整
+    "max_model_len": 8192,  # 最大序列长度
+    "gpu_memory_utilization": 0.9  # GPU显存利用率
+}
+
+# 评估配置
+EVALUATION_CONFIG = {
+    "max_dialogue_turns": 15,  # 最大对话轮数（user-agent往返次数）
+    "use_vllm": False,  # 是否使用vLLM本地模型，False则使用闭源API
+    "save_full_dialogue": True,  # 是否保存完整对话历史
+    "temperature": 0.2,  # 测试时的生成温度
+    "max_tokens": 1500
 }

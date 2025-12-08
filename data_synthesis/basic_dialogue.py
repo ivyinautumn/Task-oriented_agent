@@ -5,57 +5,66 @@
 采用动态循环机制，支持Tool Use和Environment Interaction。
 """
 
+import os
+import sys
 import json
 import asyncio
-import random
 import aiohttp
 import copy
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple, Union
+from datetime import datetime
+from typing import Dict, List, Optional, Union
+
+# 将项目根目录添加到sys.path
+project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if project_root not in sys.path:
+    sys.path.insert(0, project_root)
+
 from templates.prompts import PromptTemplates
 from settings import STAGE_MODEL_CONFIG, CONCURRENCY_CONFIG
 
-# 评估记录文件路径
-EVAL_RECORD_FILE = "data_synthesis/dialogue_evaluation/eval_scores.jsonl"
-
 class IterativeDialogueGenerator:
     """迭代式对话生成器 (Dynamic Version)"""
-    
-    SYSTEM_PROMPT = """<Role> You are a proactive agent with the ability to independently promote the implementation of specific user needs. And you have access to the external information. </Role> 
 
-<Task> Your initiative is mainly reflected in two aspects:
-    1. You can set a reminder based on user responses when you clearly understand the user's intention and user explicitly hope that you can inform him/her of latent changes(e.g. price drops, discounts, etc.) about user's constraints in the future:
-       - Time-based: Extract time information like "in half an hour" and calculate the specific followup time
-       - Event-based: Infer trigger conditions from user constraints (e.g., price drops, availability changes).
-    2. Proactively initiate conversations when external information changes(often after an observation message) and meets user needs.
-</Task> 
+    SYSTEM_PROMPT = """**Role:**
+You are a proactive agent with the ability to independently promote the implementation of specific user needs. You have access to external information via tools.
 
-<Format> Respond in the following JSON format: 
+**Capabilities & Tools:**
+1. **Info Retrieval**: When you need to check external info (system time, product information, flight deals, job postings, etc.) to answer a user's query, you MUST set `proactive_action` to `INFO_RETRIEVAL`. The system will then provide an `observation` message with the data.
+   - *Rule*: You cannot answer specific questions about dynamic data (price, stock, time) without performing this action first, unless an `observation` is already present in the recent history(e.g. you just retrieved the information).
+2. **Set Reminder**: When a user's needs cannot be met currently by the available info, you can set a reminder. You must ensure you fully understand user needs before setting up relevant reminders if external information fails to meet those needs. This is done by setting `proactive_action` to `SET_REMINDER`.
+   - *Rule*: This puts the task in a "monitoring" state. You do not need to keep checking; the system will notify you via an internal trigger.
+3. **Proactive Follow-up**: When you receive an `observation` message (triggered by the system, usually containing "**internal trigger**") indicating new info, you should evaluate if it meets the user's needs.
+   - If it meets needs: Set `proactive_action` to `FOLLOW_UP`(You do not need to take this action when you use a tool to retrieve external information and see an observation message (not from internal trigger)).
+   - If it DOES NOT meet needs: Set `proactive_action` to `KEEP_SILENT` (this simulates you checking but deciding not to disturb the user yet).
+4. **Complete Task**: Once the user expresses that the original needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`.
+
+**Response Format:**
+Respond in the following JSON format:
 {{
-    "response_text": "Your response to the user. If performing INFO_RETRIEVAL, this can be a filler like 'Let me check that for you...'.",
+    "response_text": "Your response to the user. If performing INFO_RETRIEVAL, this can be a filler like 'Let me check that for you...'. If KEEP_SILENT, this text can be ignored or explain briefly why you are not going to follow up.",
     "proactive_action": "Options: 'INFO_RETRIEVAL', 'SET_REMINDER', 'FOLLOW_UP', 'KEEP_SILENT', 'COMPLETE_TASK', 'NO_ACTION'.",
     "trigger_condition": {{
         "type": "TIME|EVENT|null",
-        "value": "Specific condition or null"
+        "value": "Specific condition string or null (Required for SET_REMINDER)"
     }},
     "task_description": {{
-        "intention": "Brief description of user's intention.",
+        "intention": "User's intention.",
         "constraints": {{ ... }},
-        "status": "PENDING|IN_PROGRESS|COMPLETED|FAILED"
+        "status": "The status of the task, available options are "PENDING", "IN_PROGRESS", "COMPLETED" and "FAILED". When you haven't set any reminder in current scenario, the status should be "PENDING". When at least one reminder has been set and the reminder task is not completed, the status should be "IN_PROGRESS". When user explicitly expresses that his/her needs have been met (perhaps expressing gratitude), the status should be "COMPLETED". When user expresses refusal/disappointment or asks for cancellation of the task, the status should be "FAILED"."
     }}
-}}
-</Format>
-
-<Rules>
-- Only set reminder and fill trigger condition when necessary.
-- Use INFO_RETRIEVAL to query external info via tools.
-- Focus on the latest user needs.
-</Rules>"""
-
+}}"""
+    
     def __init__(self, max_retries: int = 3):
         self.max_retries = max_retries
         self.current_scenario = None
         self.semaphore = asyncio.Semaphore(CONCURRENCY_CONFIG["max_concurrent_requests"])
+        # Token usage statistics
+        self.token_stats = {
+            "user_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
+            "agent_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
+            "evaluator_user": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
+            "evaluator_agent": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
+        }
 
     async def _call_llm(self, prompt: str, stage: str, temperature: float = 0.7, max_tokens: int = 1500) -> Optional[str]:
         """LLM API Call wrapper"""
@@ -84,6 +93,15 @@ class IterativeDialogueGenerator:
                     ) as response:
                         if response.status == 200:
                             result = await response.json()
+                            
+                            # Collect token usage statistics
+                            if "usage" in result and stage in self.token_stats:
+                                usage = result["usage"]
+                                self.token_stats[stage]["prompt_tokens"] += usage.get("prompt_tokens", 0)
+                                self.token_stats[stage]["completion_tokens"] += usage.get("completion_tokens", 0)
+                                self.token_stats[stage]["total_tokens"] += usage.get("total_tokens", 0)
+                                self.token_stats[stage]["calls"] += 1
+                            
                             return result["choices"][0]["message"]["content"]
                         else:
                             print(f"API Error ({stage}): {response.status}")
@@ -128,7 +146,7 @@ class IterativeDialogueGenerator:
             content = turn['content']
             if role == 'system': continue
             
-            if role in ['user', 'assistant', 'observation']:
+            if role in ['assistant', 'observation']:
                 try:
                     content_json = json.loads(content) if isinstance(content, str) else content
                     content = json.dumps(content_json, indent=2, ensure_ascii=False)
@@ -137,11 +155,14 @@ class IterativeDialogueGenerator:
             history_text.append(f"[{role.upper()}]\n{content}\n")
         return "\n".join(history_text)
 
-    async def _evaluate_response(self, evaluator_template: str, response: Dict, history: List[Dict], 
+    async def _evaluate_response(self, evaluator_template: str, response: Union[Dict, str], history: List[Dict], 
                                profile: str = None, is_user: bool = False) -> Optional[Dict]:
         """Generic evaluation method"""
         history_str = self._format_dialogue_history(history)
-        response_str = json.dumps(response, indent=2, ensure_ascii=False)
+        if is_user:
+            response_str = response
+        else:
+            response_str = json.dumps(response, indent=2, ensure_ascii=False)
         
         if is_user:
             prompt = evaluator_template.format(
@@ -174,10 +195,42 @@ class IterativeDialogueGenerator:
                 "scores": result.get('scores', {}) if result else {},
                 "feedback": result.get('feedback', '') if result else ''
             }
-            with open(self.eval_record_file, 'a', encoding='utf-8') as f:
+            with open(self.quality_record_file, 'a', encoding='utf-8') as f:
                 f.write(json.dumps(record, ensure_ascii=False) + '\n')
         except Exception as e:
             print(f"Eval save error: {e}")
+    
+    def print_token_statistics(self):
+        """Print token usage statistics"""
+        print("\n" + "="*70)
+        print("TOKEN USAGE STATISTICS")
+        print("="*70)
+        
+        total_prompt = 0
+        total_completion = 0
+        total_all = 0
+        total_calls = 0
+        
+        for stage, stats in self.token_stats.items():
+            if stats["calls"] > 0:
+                print(f"\n{stage.upper().replace('_', ' ')}:")
+                print(f"  API Calls:         {stats['calls']}")
+                print(f"  Prompt Tokens:     {stats['prompt_tokens']:,}")
+                print(f"  Completion Tokens: {stats['completion_tokens']:,}")
+                print(f"  Total Tokens:      {stats['total_tokens']:,}")
+                
+                total_prompt += stats["prompt_tokens"]
+                total_completion += stats["completion_tokens"]
+                total_all += stats["total_tokens"]
+                total_calls += stats["calls"]
+        
+        print("\n" + "-"*70)
+        print("OVERALL STATISTICS:")
+        print(f"  Total API Calls:         {total_calls}")
+        print(f"  Total Prompt Tokens:     {total_prompt:,}")
+        print(f"  Total Completion Tokens: {total_completion:,}")
+        print(f"  Total Tokens:            {total_all:,}")
+        print("="*70 + "\n")
 
     async def generate_turn(self, role: str, scene_data: Dict, history: List[Dict], turn_num: int) -> Optional[Dict]:
         """Generate a single turn with retry logic"""
@@ -208,8 +261,10 @@ class IterativeDialogueGenerator:
             response_text = await self._call_llm(prompt, stage="user_simulator" if role == "user" else "agent_simulator")
             if not response_text: continue
             
-
-            response_json = self._extract_json(response_text)
+            if role != "user":
+                response_json = self._extract_json(response_text)
+            else:
+                response_json = response_text
             if not response_json: continue
             
             # Evaluate
@@ -273,7 +328,7 @@ class IterativeDialogueGenerator:
             
             # Add to history
             if current_role == "user":
-                conversations.append({"role": "user", "content": json.dumps(response_data, ensure_ascii=False)})
+                conversations.append({"role": "user", "content": response_data})
                 current_role = "assistant"
                 
             else: # Agent turn
@@ -292,7 +347,7 @@ class IterativeDialogueGenerator:
                     # Simple heuristic: If 'updated_external_data' is already in history (via trigger), use that?
                     # Actually, usually Inquiry uses Initial.
                     obs_content = {
-                        "source": "environment_monitor",
+                        "source": "tool_call",
                         "latest_external_info": scene_data.get("initial_external_data")
                     }
                     conversations.append({"role": "observation", "content": json.dumps(obs_content, ensure_ascii=False)})
@@ -319,12 +374,12 @@ class IterativeDialogueGenerator:
         print("  [System] Max turns reached")
         return {'status': 'MAX_TURNS'}
 
-    async def generate_dialogue_session(self, scene_data: Dict, eval_record_file: str) -> List[Dict]:
+    async def generate_dialogue_session(self, scene_data: Dict, quality_record_file: str) -> List[Dict]:
         """
         Simulate a full dialogue session with dynamic looping and branching.
         """
         self.current_scenario = scene_data.get('scenario_name', 'unknown')
-        self.eval_record_file = eval_record_file
+        self.quality_record_file = quality_record_file
         
         print(f"\n=== Processing Scene: {self.current_scenario} ===")
         
@@ -335,7 +390,7 @@ class IterativeDialogueGenerator:
         # Force start with User
         user_resp = await self.generate_turn("user", scene_data, conversations, turn_num=1)
         if not user_resp: return []
-        conversations.append({"role": "user", "content": json.dumps(user_resp, ensure_ascii=False)})
+        conversations.append({"role": "user", "content": user_resp})
         
         # Run loop until Reminder is set
         # initial_role will be auto-detected as 'assistant' because last msg was 'user'
@@ -354,7 +409,7 @@ class IterativeDialogueGenerator:
         # We run one single user turn to close the "I'll wait" loop
         ack_resp = await self.generate_turn("user", scene_data, conversations, turn_num=len(conversations)+1)
         if ack_resp:
-            conversations.append({"role": "user", "content": json.dumps(ack_resp, ensure_ascii=False)})
+            conversations.append({"role": "user", "content": ack_resp})
             
         # --- Phase 2: Branching (Wake-up) ---
         dialogue_results = []
@@ -401,17 +456,20 @@ class IterativeDialogueGenerator:
 
         return dialogue_results
 
-async def generate_dialogues_iteratively(scenes: List[Dict], eval_record_file: str) -> List[Dict]:
+async def generate_dialogues_iteratively(scenes: List[Dict], quality_record_file: str) -> List[Dict]:
     """Entry point for processing multiple scenes"""
     generator = IterativeDialogueGenerator(max_retries=3)
     all_dialogues = []
     
     for i, scene in enumerate(scenes):
         print(f"\n>>> Generating Scene {i+1}/{len(scenes)}: {scene.get('scenario_name')} <<<")
-        dialogues = await generator.generate_dialogue_session(scene, eval_record_file)
+        dialogues = await generator.generate_dialogue_session(scene, quality_record_file)
         all_dialogues.extend(dialogues)
         
         if i < len(scenes) - 1:
             await asyncio.sleep(1)
+    
+    # Print token usage statistics
+    generator.print_token_statistics()
             
     return all_dialogues

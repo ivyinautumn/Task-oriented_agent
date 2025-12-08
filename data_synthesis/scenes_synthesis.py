@@ -1,16 +1,26 @@
 import yaml
 import os
+import sys
 import json
 import random
 import datetime
 import asyncio
+import argparse
 from typing import List, Dict, Optional
+
+# 将项目根目录添加到sys.path
+project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if project_root not in sys.path:
+    sys.path.insert(0, project_root)
+
 from templates.prompts import PromptTemplates
+from templates.complex_scenes import ComplexPromptTemplates
 from settings import GENERATION_CONFIG
 from utils.helper import AsyncLLMClient
 
 # --- CONFIGURATION ---
 SCENARIOS_FILE = "data_synthesis/scenarios/scenarios.yaml"
+SCENARIOS_FILE_COMPLEX = "data_synthesis/scenarios/scenarios_complex.yaml"
 GENERATED_SCENES_DIR = "data_synthesis/generated_scenes"
 
 # 全局LLM客户端实例
@@ -109,19 +119,27 @@ async def generate_scenes_for_scenario(scenario: dict, template: str, num_sample
     print(f"=== Completed scene generation for {scenario['name']}: {len(successful_scenes)}/{num_samples} successful ===")
     return successful_scenes
 
-
-
-async def main():
+async def main(complex_mode: bool = False):
     """
     异步主函数 - 仅负责场景生成
     """
     print("Starting scene generation pipeline...")
 
     # Load scenarios and prompt templates
-    with open(SCENARIOS_FILE, 'r') as f:
-        scenarios = yaml.safe_load(f)
-
-    templates = [
+    if complex_mode:
+        with open(SCENARIOS_FILE_COMPLEX, 'r') as f:
+            scenarios = yaml.safe_load(f)
+        
+        templates = [
+        ComplexPromptTemplates.PRODUCT_RECOMMEND,
+        ComplexPromptTemplates.JOB_SEARCH,
+        ComplexPromptTemplates.FLIGHT_BOOKING,
+    ]
+    else:
+        with open(SCENARIOS_FILE, 'r') as f:
+            scenarios = yaml.safe_load(f)
+        
+        templates = [
         PromptTemplates.PRODUCT_RECOMMEND,
         PromptTemplates.JOB_SEARCH,
         PromptTemplates.FLIGHT_BOOKING,
@@ -160,9 +178,20 @@ async def main():
     print(f"  or for raw mode:")
     print(f"  python dialogue_synthesis.py -i {generated_scenes_subdir} --raw")
 
-def run_main():
+def run_main(complex_mode: bool = False):
     """运行异步主函数的入口"""
-    asyncio.run(main())
+    asyncio.run(main(complex_mode))
 
 if __name__ == '__main__':
-    run_main()
+    parser = argparse.ArgumentParser(description='从场景数据生成对话训练数据')
+
+    parser.add_argument('--complex', '-c', action='store_true',
+                        help='生成复杂场景（支持意图漂移）')
+
+    args = parser.parse_args()
+
+    if args.complex:
+        print("Using complex scenes generation mode (with intention shift)")
+        run_main(True)
+    else:
+        run_main(False)

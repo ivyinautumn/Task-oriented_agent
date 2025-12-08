@@ -1,0 +1,35 @@
+- name: "product_recommendation"
+  description: "A user is looking for a product, but the initial options are not satisfactory (e.g., due to price). The agent can sets a reminder to notify the user when a better option is available."
+  task_description_template: "The user wants to purchase a {product_type}."
+  external_info_key: "sales_info"
+  entity_placeholders:
+    product_type: ["chair", "desk", "laptop", "keyboard", "monitor"]
+    quality_level: ["high", "mid to high", "average"]
+    service_type: ["general", "short-term", "long-term"]
+  initial_user_query_template: "I'm looking to buy a {product_type}. Do you have any recommendations?"
+  rejection_reason_template: "That's a bit too expensive for me. I'm looking for something under {price}."
+
+- name: "job_search"
+  description: "A user is looking for a job with specific criteria that are not met by current listings. The agent sets a reminder for when a suitable job appears."
+  task_description_template: "The user wants to find a job."
+  external_info_key: "job_info"
+  entity_placeholders:
+    job_title: ["software engineer", "product manager", "data analyst", "UI/UX designer"]
+    salary: ["6000", "8000", "10000", "12000"]
+    location: ["Beijing", "Shanghai", "Guangzhou", "Shenzhen", "Hangzhou"]
+    job_type: ["full-time", "part-time", "contract"]
+  initial_user_query_template: "I have been looking for a {job_title} position recently. Do you have any information?"
+  rejection_reason_template: "The salary for these positions is not ideal. I'm looking for a monthly salary of at least {salary}."
+
+- name: "flight_booking"
+  description: "A user wants to book a flight, but the current prices are too high. The agent sets a reminder to notify the user when the price drops."
+  task_description_template: "The user wants to book a flight to {destination}."
+  external_info_key: "flight_deals"
+  entity_placeholders:
+    location: ["New York", "London", "Tokyo", "Paris", "Sydney", "Beijing", "Shanghai", "Guangzhou", "Shenzhen", "Hangzhou"]
+    price: ["800", "1000", "1200", "1500", "2000"]
+    time_span: ["5-7", "7-10", "10-15", "15-20", "20-24"]
+    seat_class: ["economic", "business"]
+    service_level: ["average", "mid to high", "premium"]
+  initial_user_query_template: "I want to book a flight to {destination}. Are there any good deals?"
+  rejection_reason_template: "That's more than I'm willing to spend. I'll wait until the price for a flight to {destination} is under {price}."

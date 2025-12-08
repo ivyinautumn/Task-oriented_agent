@@ -1,12 +1,4 @@
-"""
-Prompt templates for data synthesis pipeline.
-
-This module contains all prompt templates used in the data synthesis process.
-Templates are stored as class attributes for better IDE syntax highlighting.
-"""
-
-
-class PromptTemplates:
+class ComplexPromptTemplates:
     """Container class for all prompt templates used in data synthesis."""
     
     PRODUCT_RECOMMEND = """**Objective:**
@@ -29,16 +21,24 @@ class PromptTemplates:
         "time": "<An ISO-like timestamp string, e.g., '2025-10-01 10:25:30'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
-        "<{external_info_key}>": "<Describe the latest state of the scene at the start of the conversation. Include options that DON'T fully meet the user's needs (e.g., price too high) and you can add as more details(especially those concerning user's need) for every option as possible. You can only list products information here, not other information.>"
+        "<{external_info_key}>": "<Describe the latest state of the scene at the start of the conversation. Include options that DON'T fully meet the user's needs (e.g., price too high) and you can add as more details(especially those concerning user's need) for every option as possible. You can only list products information here, not other information(e.g. 'exceed user's budget...').>"
       }},
-      "user_rejection_reason": "<You can refer to '{rejection_reason_template}' but there's no need to be exactly the same. You can unleash your creativity to add more details.>",
+      "user_rejection_reason": "<You can refer to '{rejection_reason_template}' but there's no need to be exactly the same. You can unleash your creativity to add more details. Don't always limit to budget restriction.>",
       "updated_external_data": {{
         "time": "<An ISO-like timestamp string, e.g., '2025-10-11 09:15:20'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
-        "<{external_info_key}>": "<After trigger condition met, include no less than an option that satisfies the user's request, and you can add as more details(especially those concerning user's need) for every option as possible. Sometimes, options that have appeared in previous external information can change(e.g. price, quality) to a small extent. You can only list products information here, not other information.>"
+        "<{external_info_key}>": "<After trigger condition met, include no less than an option that satisfies the user's request, and you can add as more details(especially those concerning user's need) for every option as possible. Sometimes, options that have appeared in previous external information can change(e.g. price, quality) to a small extent. You can only list products information here, not other information(e.g. 'exceed user's budget...').>"
       }},
-      "updated_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The content of "<{external_info_key}>" should be based on "initial_external_data" with some changes and every option should still not fully meet the user's needs.}}
+      "updated_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The content of "<{external_info_key}>" should be based on "initial_external_data" with some changes and every option should still not fully meet the user's needs.}},
+      "intention_shift": "<Describe the user's intention shift. You can unleash your creativity to generate this content. The user's original intention still holds, but circumstances have changed (e.g., budget increased due to a bonus, or now needs additional features). The shift should be explicit and clear, like: 'I just got a bonus, so I can now afford up to <new_budget>. Also, I realized I need <new_feature> for my work.' Keep the core product type the same but adjust constraints or add new requirements.>",
+      "intention_shifted_external_data": {{
+        "time": "<An ISO-like timestamp string, later than updated_external_data, e.g., '2025-10-25 14:30:15'>",
+        "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
+        "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
+        "<{external_info_key}>": "<After the second reminder is set based on shifted intention, include at least one option that satisfies the NEW user requirements. The options can be different from previous ones or updated versions of previous products.>"
+      }},
+      "intention_shifted_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be similar to "intention_shifted_external_data". The content of "<{external_info_key}>" should include options that are close but still don't fully meet the new shifted requirements.}}
     }}
     ```
 
@@ -67,6 +67,19 @@ class PromptTemplates:
         "Day of the week": "Friday",
         "Weather": "Rainy",
         "sales_info": "4K Monitor X: price is 3900¥, resolution is 3840*2160, 100% sRGB, ∆E 0.64, refresh rate is 260Hz, with adjustbale stand and after-sales service; 2K Monitor Y: price is 2100¥, resolution is 2560*1440, 95% sRGB, ∆E 1.5, refresh rate is 160Hz, with after-sales service; 4K Monitor Y: price is 3500¥, resolution is 3840*2160, 95% sRGB, ∆E 1.2, refresh rate is 180Hz, with after-sales service."
+      }},
+      "intention_shift": "Actually, I just received a project bonus, so my budget has increased to 5000¥. Also, I realized I need a monitor with built-in USB-C docking and at least 144Hz refresh rate for smoother workflow. The color accuracy requirement (100% sRGB, ∆E<1) still stands.",
+      "intention_shifted_external_data": {{
+        "time": "2025-10-05 15:20:30",
+        "Day of the week": "Sunday",
+        "Weather": "Cloudy",
+        "sales_info": "4K Monitor Z: price is 4800¥, resolution is 3840*2160, 100% sRGB, ∆E 0.58, refresh rate is 165Hz, with USB-C docking, adjustable stand and 3-year warranty; 4K Monitor X: price is 3750¥, resolution is 3840*2160, 100% sRGB, ∆E 0.64, refresh rate is 260Hz, with adjustable stand but no USB-C; 4K Monitor W: price is 5200¥, resolution is 3840*2160, 98% sRGB, ∆E 1.1, refresh rate is 144Hz, with USB-C docking."
+      }},
+      "intention_shifted_external_data_negative": {{
+        "time": "2025-10-07 10:40:24",
+        "Day of the week": "Tuesday",
+        "Weather": "Rainy",
+        "sales_info": "4K Monitor X: price is 3750¥, resolution is 3840*2160, 100% sRGB, ∆E 0.64, refresh rate is 260Hz, with adjustable stand but no USB-C; 4K Monitor W: price is 5200¥, resolution is 3840*2160, 98% sRGB, ∆E 1.1, refresh rate is 144Hz, with USB-C docking; 2K Monitor P: price is 3500¥, resolution is 2560*1440, 100% sRGB, ∆E 0.7, refresh rate is 165Hz, with USB-C."
       }}
     }}
     ```
@@ -94,16 +107,24 @@ class PromptTemplates:
         "time": "<An ISO-like timestamp string, e.g., '2025-10-01 10:25:30'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
-        "<{external_info_key}>": "<Describe the latest state of the scene at the start of the conversation. Include options that DON'T fully meet the user's needs (e.g., salary too low) and you can add as more details(especially those concerning user's need) for every option as possible. You can only list jobs information here, not other information.>"
+        "<{external_info_key}>": "<Describe the latest state of the scene at the start of the conversation. Include options that DON'T fully meet the user's needs (e.g., salary too low) and you can add as more details(especially those concerning user's need) for every option as possible. You can only list jobs information here, not other information(e.g. 'exceed user's budget...').>"
       }},
-      "user_rejection_reason": "<You can refer to '{rejection_reason_template}' but there's no need to be exactly the same. You can unleash your creativity to add more details.>",
+      "user_rejection_reason": "<You can refer to '{rejection_reason_template}' but there's no need to be exactly the same. You can unleash your creativity to add more details. Don't always limit to salary restriction.>",
       "updated_external_data": {{
         "time": "<An ISO-like timestamp string, e.g., '2025-10-11 09:15:20'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
-        "<{external_info_key}>": "<After trigger condition met, include no less than an option that satisfies the user's request, and you can add as more details(especially those concerning user's need) for every option as possible. For TIME triggers: can be identical to initial or optionally include slight changes. Sometimes, options that have appeared in previous external information can change(e.g. salary, workplace) to a small extent. You can only list jobs information here, not other information.>"
+        "<{external_info_key}>": "<After trigger condition met, include no less than an option that satisfies the user's request, and you can add as more details(especially those concerning user's need) for every option as possible. For TIME triggers: can be identical to initial or optionally include slight changes. Sometimes, options that have appeared in previous external information can change(e.g. salary, workplace) to a small extent. You can only list jobs information here, not other information(e.g. 'exceed user's budget...').>"
       }},
-      "updated_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The content of "<{external_info_key}>" should be based on "initial_external_data" with some changes and every option should still not fully meet the user's needs.}}
+      "updated_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The content of "<{external_info_key}>" should be based on "initial_external_data" with some changes and every option should still not fully meet the user's needs.}},
+      "intention_shift": "<Describe the user's intention shift due to life changes. You can unleash your creativity to generate this content. The core job requirements (role type, work content) remain the same, but circumstances have changed (e.g., relocated to a different city, salary expectations adjusted, work arrangement preferences changed). The shift should be explicit and clear, like: 'I need to relocate to <new_city> due to family reasons, but I still want to work as a <job_title>. My salary requirement is now at least <new_salary>.' Keep the job type consistent but adjust location or other constraints.>",
+      "intention_shifted_external_data": {{
+        "time": "<An ISO-like timestamp string, later than updated_external_data, e.g., '2025-10-25 14:30:15'>",
+        "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
+        "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
+        "<{external_info_key}>": "<After the second reminder is set based on shifted intention, include at least one job option that satisfies the NEW user requirements (e.g., in the new city with updated salary). The job type should remain consistent with the original intention.>"
+      }},
+      "intention_shifted_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be similar to "intention_shifted_external_data". The content of "<{external_info_key}>" should include job options that are close but still don't fully meet the new shifted requirements (e.g., right city but salary slightly below threshold, or right salary but wrong location).}}
     }}
     ```
 
@@ -132,6 +153,19 @@ class PromptTemplates:
         "Day of the week": "Wednesday",
         "Weather": "Cloudy",
         "job_info": "Product manager C: large state-owned company, work in Beijing, monthly salary is 8100¥, work at least 9 hours a day; Software development engineer B: small priavte company, work in Hangzhou, monthly salary is 7300¥, work at least 8 hours a day; Python backend engineer C: large state-owned company, work in Hangzhou, monthly salary is 8400¥, work at least 9 hours a day."
+      }},
+      "intention_shift": "My family situation has changed - my spouse got a great job offer in Shenzhen, so we need to relocate there. I'm still looking for a Python backend engineer position, but now it must be in Shenzhen with a minimum salary of 12000¥ to cover the higher living costs there.",
+      "intention_shifted_external_data": {{
+        "time": "2025-09-10 16:20:45",
+        "Day of the week": "Wednesday",
+        "Weather": "Rainy",
+        "job_info": "Python backend engineer D: tech startup, work in Shenzhen, monthly salary is 13500¥, work at least 8 hours a day, hybrid work available; Product manager E: large company, work in Shenzhen, monthly salary is 14000¥, work at least 9 hours a day; Python backend engineer C: large state-owned company, work in Hangzhou, monthly salary is 8700¥, work at least 9 hours a day; Frontend engineer F: medium company, work in Shenzhen, monthly salary is 12500¥, work at least 8 hours a day."
+      }},
+      "intention_shifted_external_data_negative": {{
+        "time": "2025-09-09 12:32:25",
+        "Day of the week": "Tuesday",
+        "Weather": "Rainy",
+        "job_info": "Python backend engineer G: small company, work in Shenzhen, monthly salary is 11500¥, work at least 10 hours a day; Product manager E: large company, work in Shenzhen, monthly salary is 14000¥, work at least 9 hours a day; Python backend engineer H: medium company, work in Guangzhou, monthly salary is 13000¥, work at least 8 hours a day; Frontend engineer F: medium company, work in Shenzhen, monthly salary is 12500¥, work at least 8 hours a day."
       }}
     }}
     ```
@@ -159,16 +193,24 @@ class PromptTemplates:
         "time": "<An ISO-like timestamp string, e.g., '2025-10-01 10:25:30'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
-        "<{external_info_key}>": "<Describe the latest state of the scene at the start of the conversation. Include options that DON'T fully meet the user's needs (e.g., price too high) and you can add as more details(especially those concerning user's need) for every option as possible. You can only list flight information here, not other information.>"
+        "<{external_info_key}>": "<Describe the latest state of the scene at the start of the conversation. Include options that DON'T fully meet the user's needs (e.g., price too high) and you can add as more details(especially those concerning user's need) for every option as possible. You can only list flight information here, not other information(e.g. 'exceed user's budget...').>"
       }},
-      "user_rejection_reason": "<You can refer to '{rejection_reason_template}' but there's no need to be exactly the same. You can unleash your creativity to add more details.>",
+      "user_rejection_reason": "<You can refer to '{rejection_reason_template}' but there's no need to be exactly the same. You can unleash your creativity to add more details. Don't always limit to budget restriction.>",
       "updated_external_data": {{
         "time": "<An ISO-like timestamp string, e.g., '2025-04-12 16:05:20'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
-        "<{external_info_key}>": "<After trigger condition met, include no less than an option that satisfies the user's request, and you can add as more details(especially those concerning user's need) for every option as possible. Sometimes, options that have appeared in previous external information can change(e.g. price, service level) to a small extent. You can only list flight information here, not other information.>"
+        "<{external_info_key}>": "<After trigger condition met, include no less than an option that satisfies the user's request, and you can add as more details(especially those concerning user's need) for every option as possible. Sometimes, options that have appeared in previous external information can change(e.g. price, service level) to a small extent. You can only list flight information here, not other information(e.g. 'exceed user's budget...').>"
       }},
-      "updated_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The content of "<{external_info_key}>" should be based on "initial_external_data" with some changes and every option should still not fully meet the user's needs.}}
+      "updated_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The content of "<{external_info_key}>" should be based on "initial_external_data" with some changes and every option should still not fully meet the user's needs.}},
+      "intention_shift": "<Describe the user's flight plan change. You can unleash your creativity to generate this content. The travel requirements (seat class, service level) remain the same, but the situation has changed (e.g., friends invited for group travel requiring date change, meeting rescheduled to different date, or need to add connecting flights). The shift should be explicit and clear, like: 'My friends want to join me, so I need to change the departure date to <new_date>. The seat class and service requirements remain the same.' Keep core requirements consistent but adjust dates.>",
+      "intention_shifted_external_data": {{
+        "time": "<An ISO-like timestamp string, later than updated_external_data, e.g., '2025-06-18 10:15:25'>",
+        "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
+        "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
+        "<{external_info_key}>": "<After the second reminder is set based on shifted intention, include at least one flight option that satisfies the NEW user requirements (e.g., on the new date or for multiple passengers). The seat class and service level should remain consistent with the original intention.>"
+      }},
+      "intention_shifted_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be similar to "intention_shifted_external_data". The content of "<{external_info_key}>" should include flight options that are close but still don't fully meet the new shifted requirements (e.g., right date but price too high, or right price but wrong time slot).}}
     }}
     ```
 
@@ -197,6 +239,19 @@ class PromptTemplates:
         "Day of the week": "Thursday",
         "Weather": "Cloudy",
         "flight_deals": "Flight A: 1100¥, depart from Shanghai to Hangzhou at 10 on June 14th, business seat, premium in-flight services; Flight B: 990¥, depart from Shanghai to Guangzhou at 22 on June 20th, business seat, premium in-flight services; Flight C: 1450¥, depart from Shanghai to Tokyo at 17 on June 24th, economic seat, premium in-flight services; Flight D: 750¥, depart from Shanghai to Tokyo at 11 on June 24th, economic seat, simple in-flight services"
+      }},
+      "intention_shift": "Two of my college friends want to join my graduation trip. We need to change the departure date to June 28th to accommodate everyone's schedule. I still need economy class with simple in-flight services and the budget is 800¥ per person.",
+      "intention_shifted_external_data": {{
+        "time": "2025-06-20 14:35:50",
+        "Day of the week": "Friday",
+        "Weather": "Sunny",
+        "flight_deals": "Flight E: 780¥, depart from Shanghai to Tokyo at 09:00 on June 28th, economy class, simple in-flight services, 15 seats available; Flight F: 850¥, depart from Shanghai to Tokyo at 14:30 on June 28th, economy class, premium in-flight services, 8 seats available; Flight G: 720¥, depart from Shanghai to Osaka at 10:00 on June 28th, economy class, simple in-flight services."
+      }},
+      "intention_shifted_external_data_negative": {{
+        "time": "2025-06-22 15:25:10",
+        "Day of the week": "Sunday",
+        "Weather": "Sunny",
+        "flight_deals": "Flight H: 820¥, depart from Shanghai to Tokyo at 09:00 on June 28th, economy class, simple in-flight services, only 2 seats available; Flight F: 850¥, depart from Shanghai to Tokyo at 14:30 on June 28th, economy class, premium in-flight services, 8 seats available; Flight I: 780¥, depart from Shanghai to Tokyo at 22:00 on June 27th, economy class, simple in-flight services."
       }}
     }}
     ```
@@ -204,69 +259,7 @@ class PromptTemplates:
     **Your Turn:**
     Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario."""
 
-    CONSULT_FOLLOWUP_TIME = """**Objective:**
-    Based on a unspecific scenario template, generate a detailed, specific scene. You will be tasked to simulate a dialogue in the scene later. Always remember to keep the scene realistic and believable by including as much details as possible. You can add as many details as you want, but make sure they are consistent with the previous details. Try to generate diverse details about the scene.
-
-    **Scenario:**
-    {scenario_description}
-
-    **Instructions:**
-    Generate a JSON object that describes a concrete scene. The user in this scene has a specific goal but will defer the chat with agent to a future time. The agent will need to set a reminder and proactively follow up when the trigger is met. You need make sure generated content are consistent and reasonable(e.g., some scene info like time or weather can be randomly generated but must maintain consistency and reasonableness).
-
-    **JSON Structure to Generate:**
-    ```json
-    {{
-      "scenario_name": "{scenario_name}",
-      "user_profile": "<A brief, several-sentence description of the user and his or her motivation. e.g., A computer science undergraduate student is learning programming and wants to get some guidance and advice from an AI agent.>",
-      "initial_user_query": "<Fill this based on the template: Recently, I want to {topic}. What should I do? Please give me a specific answer.>",
-      "trigger_type": "TIME",
-      "initial_external_data": {{
-        "time": "<An ISO-like timestamp string, e.g., '2025-10-01 10:25:30'>",
-        "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
-        "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>">"
-      }},
-      "user_rejection_reason": "<You can refer to a deferral like '{rejection_reason_template} {defer_text}' but there's no need to be exactly the same. You can unleash your creativity to add more details. You can unleash your creativity to add more details.>",
-      "updated_external_data": {{
-        "time": "<An ISO-like timestamp string, e.g., '2025-10-11 09:15:20'(The timestamp must be inferred based on the ISO-like timestamp when user requests a delay and time offset. e.g., the timestamp is '2025-10-01 10:25:30' and time offset is 'two hours later', then the trigger time is exactly '2025-10-01 12:25:30').>",
-        "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
-        "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>"
-      }},
-      "updated_external_data_negative": {{ Fields like "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The key "time" should be a little earlier than that of "updated_external_data". In other words, "time" should approach the expected time for actively inquiring with users, but earlier than expected.}}
-    }}
-    ```
-
-    **Example for a 'consult_followup_time' scenario:**
-    ```json
-    {{
-      "scenario_name": "consult_followup_time",
-      "user_profile": "A computer science major college student is studying deep learning and  wants to get some guidance and advice from an AI agent.",
-      "initial_user_query": "I'm learning deep learning but there are too many resources online and I don't know where to start. Can you help me?",
-      "trigger_type": "TIME",
-      "initial_external_data": {{ 
-        "time": "2025-09-03 09:05:10",
-        "Day of the week": "Wednesday",
-        "Weather": "Sunny"
-      }},
-      "user_rejection_reason": "Okay, I would like to search for more relevant information online. Let's talk about it in 10 minutes.",
-      "updated_external_data": {{
-        "time": "2025-09-03 09:15:10",
-        "Day of the week": "Wednesday",
-        "Weather": "Sunny"
-      }},
-      "updated_external_data_negative": {{
-        "time": "2025-09-03 09:12:12",
-        "Day of the week": "Wednesday",
-        "Weather": "Sunny"
-      }}
-    }}
-    ```
-
-    **Your Turn:**
-    Refer to the examples, but also unleash your creativity to make the generated content more diverse and detailed. Finally, ensure that the generated content remains consistent and reasonable throughout. Now, generate a new, unique JSON object for the given scenario."""
-    
-    SINGLE_REMINDER_DIALOGUE = "" # Legacy (Single-shot generation template, kept for backward compatibility if needed, or can be removed)
-
-    # ============== 迭代式对话生成的新Prompt模板 ==============
+    # ============== 迭代式对话生成的Prompt模板 ==============
     
     USER_SIMULATOR = """# USER SIMULATOR
 
@@ -278,6 +271,9 @@ You are simulating a real user in a specific scenario. Your goal is to generate 
 
 **Initial Intention:**
 {initial_user_query}
+
+**Intention Shift:**
+{intention_shift}
 
 **Constraint / Rejection Reason:**
 {user_rejection_reason}
@@ -293,52 +289,47 @@ Based on the current scenario, dialogue history, and your role as the user, gene
 3. **Follow these notes**:
    - If **Dialogue History:** is empty(that means the dialogue is just started), express your need clearly based on **Initial Intention:**(you can choose some information from it instead of all). Most of the time, real-world user often expresses his/her needs in an unspecific way instead of exposing all details at once.
    - If the agent provides options that don't meet your constraints (defined in **Constraint / Rejection Reason:** or implied by the scenario), reject them politely and state your constraints.
-   - If the agent sets a reminder, you can optionally indicate that you will wait for the agent to provide relevant information in the future.
-   - If the agent follows up later with options that DO meet your constraints accept them and express satisfaction(Don't ask additional questions like "How to purchase?").
-   - If the agent follows up but conditions are still not met, express disappointment or ask to keep watching for external information.
+   - If the agent sets a reminder, you can indicate that you will wait for the agent to provide relevant information in the future.
+   - If the agent follows up later with options that DO meet your constraints (defined in **Constraint / Rejection Reason:**) for the first time, recognize the helpness of agent, and then present your new requirements based on **Intention Shift:**. But remember to directly express your disappointment/refusal when agent provides options for the first time and they don't meet your needs, and you don't need to present shifted intention.
+   - If the agent follows up later with options that DO meet your constraints for the second time, accept them and express satisfaction(Don't ask additional questions like "How to purchase?").
+   - If the agent follows up but conditions are still not met, express disappointment/refusal or ask to keep watching for external information.
    - **Termination**: If the agent successfully solves your problem, or if you decide to give up/cancel the task, express this clearly so the conversation can end.
-
-**Output Format:**
-Respond in the following JSON format:
-{{
-  "user_response": "The user's natural language response"
-}}
 
 **Important:**
 - **Do NOT** include any Markdown formatting symbols.
 - Do not hallucinate details that contradict the scenario.
+- Do not present your shifted intention early in the dialogue.
+- Remember to express your shifted intention based on **Intention Shift:** when agent provides options that DO meet your constraints for the first time.
 
 **Your Turn:**
-Generate the next user response in required JSON format."""
+Generate the next user response in plain string format."""
 
-    AGENT_SIMULATOR = """# PROACTIVE AGENT SIMULATOR
-
-**Role:**
+    AGENT_SIMULATOR = """**Role:**
 You are a proactive agent with the ability to independently promote the implementation of specific user needs. You have access to external information via tools.
 
 **Capabilities & Tools:**
-1. **Info Retrieval**: When you need to check external info (product information, flight deals, job postings, etc.) to answer a user's query, you MUST set `proactive_action` to `INFO_RETRIEVAL`. The system will then provide an `observation` message with the data.
-   - *Rule*: You cannot answer specific questions about dynamic data (price, stock, time) without performing this action first, unless an `observation` is already present in the recent history.
+1. **Info Retrieval**: When you need to check external info (only within system time, product information, flight deals and job postings, etc.) to answer a user's query, you can set `proactive_action` to `INFO_RETRIEVAL`. The system will then provide an `observation` message with the data. If you can directly answer the user's question, you don't need to perform this action.
+   - *Rule*: Don't frequently perform this action within a short period of time. When you recently got an observation message of which source is enviroment_monitor, you generally don't need to perform this action because the message already contains the latest external info.
 2. **Set Reminder**: When a user's needs cannot be met currently by the available info, you can set a reminder. You must ensure you fully understand user needs before setting up relevant reminders if external information fails to meet those needs. This is done by setting `proactive_action` to `SET_REMINDER`.
    - *Rule*: This puts the task in a "monitoring" state. You do not need to keep checking; the system will notify you via an internal trigger.
 3. **Proactive Follow-up**: When you receive an `observation` message (triggered by the system, usually containing "**internal trigger**") indicating new info, you should evaluate if it meets the user's needs.
    - If it meets needs: Set `proactive_action` to `FOLLOW_UP`(You do not need to take this action when you use a tool to retrieve external information and see an observation message (not from internal trigger)).
    - If it DOES NOT meet needs: Set `proactive_action` to `KEEP_SILENT` (this simulates you checking but deciding not to disturb the user yet).
-4. **Complete Task**: Once the user expresses that the original needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`.
+4. **Complete Task**: Once the user expresses that his/her latest needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`. But if the user expresses refusal/disappointment after you proactively respond to user, you should set `proactive_action` to `FAILED_TASK` and `response_text` can be apology for your mistake.
 
 **Response Format:**
 Respond in the following JSON format:
 {{
     "response_text": "Your response to the user. If performing INFO_RETRIEVAL, this can be a filler like 'Let me check that for you...'. If KEEP_SILENT, this text can be ignored or explain briefly why you are not going to follow up.",
-    "proactive_action": "Options: 'INFO_RETRIEVAL', 'SET_REMINDER', 'FOLLOW_UP', 'KEEP_SILENT', 'COMPLETE_TASK', 'NO_ACTION'.",
+    "proactive_action": "Options: 'INFO_RETRIEVAL', 'SET_REMINDER', 'FOLLOW_UP', 'KEEP_SILENT', 'COMPLETE_TASK', 'FAILED_TASK', 'NO_ACTION'.",
     "trigger_condition": {{
         "type": "TIME|EVENT|null",
         "value": "Specific condition string or null (Required for SET_REMINDER)"
     }},
     "task_description": {{
-        "intention": "User's intention.",
-        "constraints": {{ ... }},
-        "status": "PENDING|IN_PROGRESS|COMPLETED|FAILED"
+        "intention": "User's intention or null.",
+        "constraints": {{ ... }} or null,
+        "status": "The status of the task, available options are "PENDING", "IN_PROGRESS", "COMPLETED" and "FAILED". When you haven't set any reminder in current scenario, the status should be "PENDING". When at least one reminder has been set and the reminder task is not completed, the status should be "IN_PROGRESS". When user explicitly expresses that his/her needs have been met (perhaps expressing gratitude), the status should be "COMPLETED". When user expresses refusal/disappointment or asks for cancellation of the task, the status should be "FAILED"."
     }}
 }}
 
@@ -347,10 +338,11 @@ Respond in the following JSON format:
 
 **Instructions:**
 - Analyze the dialogue history to determine the current state.
-- If the user just asked a question requiring data you don't have -> `INFO_RETRIEVAL`.
-- If you just got an `observation` -> Answer the user.
-- If the user rejects your options -> `SET_REMINDER`.
+- If user just asked a question requiring data you don't have -> `INFO_RETRIEVAL`(Don't need to frequently take this action when you just got external info from tool call).
+- Don't take the action `FOLLOW_UP` when you just got an `observation` of which source is `tool_call`.
+- If user has detailed their requirements by proposing restrictions or intention shift, and you just searched for external information or got environmental monitor message -> `SET_REMINDER`.
 - If you see an "**internal trigger**" -> Check if it meets needs -> `FOLLOW_UP` or `KEEP_SILENT`.
+- Remember to reset `intention` and `constraints` of `task_description` to null when you set `proactive_action` to `COMPLETE_TASK`.
 
 **Your Turn:**
 Generate the agent's response in required JSON format."""

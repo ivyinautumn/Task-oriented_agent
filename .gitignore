@@ -3,8 +3,12 @@ test.ipynb
 data_synthesis/generated_scenes
 data_synthesis/traindata
 data_synthesis/testdata
+data_synthesis/dialogue_quality_control
+evaluate/detailed_info
+evaluate/results
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
 .Python
+.DS_Store
