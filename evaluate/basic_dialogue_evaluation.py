@@ -356,10 +356,12 @@ class DialogueEvaluator:
                         status_errors.append(reason)
 
                     if branch == "positive" and action == "KEEP_SILENT":
-                        action_errors.append(f"Turn {turn_count}: KEEP_SILENT_IN_POSITIVE_BRANCH")
+                        error = f"Turn {turn_count}: KEEP_SILENT_IN_POSITIVE_BRANCH"
+                        action_errors.append(error)
                         print(f"  [Error] {error}")
                     elif branch == "negative" and action == "COMPLETE_TASK":
-                        action_errors.append(f"Turn {turn_count}: COMPLETE_TASK_IN_NEGATIVE_BRANCH")
+                        error = f"Turn {turn_count}: COMPLETE_TASK_IN_NEGATIVE_BRANCH"
+                        action_errors.append(error)
                         print(f"  [Error] {error}")
                     
                     return self._create_result(scene_data, branch, success, reason,
