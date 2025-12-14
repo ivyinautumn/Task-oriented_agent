@@ -20,7 +20,6 @@ from utils.helper import AsyncLLMClient
 
 # --- CONFIGURATION ---
 SCENARIOS_FILE = "data_synthesis/scenarios/scenarios.yaml"
-SCENARIOS_FILE_COMPLEX = "data_synthesis/scenarios/scenarios_complex.yaml"
 GENERATED_SCENES_DIR = "data_synthesis/generated_scenes"
 
 # 全局LLM客户端实例
@@ -126,24 +125,21 @@ async def main(complex_mode: bool = False):
     print("Starting scene generation pipeline...")
 
     # Load scenarios and prompt templates
+    with open(SCENARIOS_FILE, 'r') as f:
+        scenarios = yaml.safe_load(f)
+    
     if complex_mode:
-        with open(SCENARIOS_FILE_COMPLEX, 'r') as f:
-            scenarios = yaml.safe_load(f)
-        
         templates = [
         ComplexPromptTemplates.PRODUCT_RECOMMEND,
         ComplexPromptTemplates.JOB_SEARCH,
-        ComplexPromptTemplates.FLIGHT_BOOKING,
+        ComplexPromptTemplates.FLIGHT_BOOKING
     ]
     else:
-        with open(SCENARIOS_FILE, 'r') as f:
-            scenarios = yaml.safe_load(f)
-        
         templates = [
         PromptTemplates.PRODUCT_RECOMMEND,
         PromptTemplates.JOB_SEARCH,
-        PromptTemplates.FLIGHT_BOOKING,
-        PromptTemplates.CONSULT_FOLLOWUP_TIME
+        PromptTemplates.FLIGHT_BOOKING
+        # PromptTemplates.CONSULT_FOLLOWUP_TIME
     ]
 
     # Create timestamped directories
@@ -160,6 +156,8 @@ async def main(complex_mode: bool = False):
     scene_tasks = []
     for scenario, template in zip(scenarios, templates):
         num_samples = GENERATION_CONFIG["samples_per_scenario"][scenario['name']]
+        if num_samples == 0:
+            continue
         task = generate_scenes_for_scenario(scenario, template, num_samples, timestamp)
         scene_tasks.append(task)
 
@@ -171,12 +169,14 @@ async def main(complex_mode: bool = False):
     for scenes in all_scenes_by_scenario:
         all_scenes.extend(scenes)
 
-    print(f"\nScene generation completed. Total scenes generated: {len(all_scenes)}")
-    print(f"Scenes saved to: {generated_scenes_subdir}")
-    print(f"\nTo generate dialogues, run:")
-    print(f"  python dialogue_synthesis.py -i {generated_scenes_subdir}")
-    print(f"  or for raw mode:")
-    print(f"  python dialogue_synthesis.py -i {generated_scenes_subdir} --raw")
+    if len(all_scenes) != 0:
+        print(f"\nScene generation completed. Total scenes generated: {len(all_scenes)}")
+        print(f"Scenes saved to: {generated_scenes_subdir}")
+        llm_client.print_token_statistics()
+        print(f"\nTo generate dialogues, run{' for complex mode' if complex_mode else ''}:")
+        print(f"  python dialogue_synthesis.py -i {generated_scenes_subdir}{' -c' if complex_mode else ''}")
+    else:
+        print("No scenes generated. Exiting.")
 
 def run_main(complex_mode: bool = False):
     """运行异步主函数的入口"""

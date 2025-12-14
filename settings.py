@@ -58,10 +58,10 @@ STAGE_MODEL_CONFIG = {
 # 数据生成配置
 GENERATION_CONFIG = {
     "samples_per_scenario": {
-        "product_recommendation": 1,
+        "product_recommendation": 0,
         "job_search": 0, 
-        "flight_booking": 0,
-        "consult_followup_time": 0
+        "flight_booking": 0
+        # "consult_followup_time": 0
     },
     # LLM生成参数
     "scene_generation": {
@@ -77,8 +77,13 @@ GENERATION_CONFIG = {
 
 # 并发控制配置
 CONCURRENCY_CONFIG = {
-    "max_concurrent_requests": 25,  # 略小于30RPM以保险
-    "request_interval": 0  # 秒，确保不超过30RPM
+    # 官方限制 30 RPM = 0.5 requests/second = 2 seconds/request
+    # 设置为 2.1 秒作为安全缓冲区，防止网络抖动导致超限
+    "request_interval": 0,  
+    
+    # 允许同时处理的任务数（即使只有 30 RPM，设置稍高的并发数可以让多个任务排队等待）
+    # 建议设置在 5-10 之间，过高会占用内存且没有意义（因为会被 interval 卡住）
+    "max_concurrent_requests": 20
 }
 
 # vLLM 部署配置
@@ -93,7 +98,8 @@ VLLM_CONFIG = {
 
 # 评估配置
 EVALUATION_CONFIG = {
-    "max_dialogue_turns": 15,  # 最大对话轮数（user-agent往返次数）
+    "max_dialogue_turns": 15,  # 最大对话轮数（总对话轮数，包括observation消息）
+    "complex_max_dialogue_turns": 21,  # 复杂场景最大对话轮数（总对话轮数，包括observation消息）
     "use_vllm": False,  # 是否使用vLLM本地模型，False则使用闭源API
     "save_full_dialogue": True,  # 是否保存完整对话历史
     "temperature": 0.2,  # 测试时的生成温度

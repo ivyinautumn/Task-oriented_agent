@@ -180,14 +180,14 @@ class ComplexPromptTemplates:
     {scenario_description}
 
     **Instructions:**
-    Generate a JSON object that describes a concrete scene. The user in this scene has a specific goal but is initially blocked by a constraint (e.g., price, service level). The agent will need to set a reminder and proactively follow up when the trigger is met. You need make sure generated content are consistent and reasonable(e.g., some scene info like time or weather can be randomly generated but must maintain consistency and reasonableness).
+    Generate a JSON object that describes a concrete scene. The user in this scene has a specific goal but is initially blocked by a constraint (e.g., price, service level). The agent will need to set a reminder and proactively follow up when the trigger is met. You need make sure generated content are consistent and reasonable(e.g., some scene info like time or weather can be randomly generated but must maintain consistency and reasonableness). Remember the `time` of external_data and any flights' departure date listed in `flight_deals` must be in similar year, unless the case is that the time of user's query(indicated from the `time` of external_data) is in year-end of 'T' year but listed flights' departure date is in beginning of 'T+1' year.
 
     **JSON Structure to Generate:**
     ```json
     {{
       "scenario_name": "{scenario_name}",
       "user_profile": "<A brief, several-sentence description of the user and his or her motivation. e.g., A businessman who frequently needs to travel to different cities or countries for business purposes, and he has high requirements for the comfort and service level of transportation modes.>",
-      "initial_user_query": "<Fill this based on the template: I'm going to attend a business meeting in {destination} on <A random date, e.g. Aug. 7th>. Help me check if it exists the flight from {departure} to {destination} during the period of {time_span} on <A random date, e.g. Aug. 7th>. I need book {seat_class} class seat and {service_level} in-flight services, with the ticket costing less than {price}. Do you have any recommendations?>",
+      "initial_user_query": "<Fill this based on the template: I'm going to attend a business meeting in {destination} on <A random and detailed date, the year(don't always limit to 2025 year and the month is random) must be expressed explicitly to avoid latent trouble, e.g. Aug. 7th 2025>. Help me check if it exists the flight from {departure} to {destination} during the period of {time_span} o'clock on <A detailed date(is close to or the same as the former date), e.g. Aug. 5th 2025>. I need book {seat_class} class seat and {service_level} in-flight services, with the ticket costing less than {price}. Do you have any recommendations?>",
       "trigger_type": "EVENT",
       "initial_external_data": {{
         "time": "<An ISO-like timestamp string, e.g., '2025-10-01 10:25:30'>",
@@ -197,7 +197,7 @@ class ComplexPromptTemplates:
       }},
       "user_rejection_reason": "<You can refer to '{rejection_reason_template}' but there's no need to be exactly the same. You can unleash your creativity to add more details. Don't always limit to budget restriction.>",
       "updated_external_data": {{
-        "time": "<An ISO-like timestamp string, e.g., '2025-04-12 16:05:20'>",
+        "time": "<An ISO-like timestamp string, e.g., '2025-10-07 16:05:20'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
         "<{external_info_key}>": "<After trigger condition met, include no less than an option that satisfies the user's request, and you can add as more details(especially those concerning user's need) for every option as possible. Sometimes, options that have appeared in previous external information can change(e.g. price, service level) to a small extent. You can only list flight information here, not other information(e.g. 'exceed user's budget...').>"
@@ -205,7 +205,7 @@ class ComplexPromptTemplates:
       "updated_external_data_negative": {{ Fields like "time", "Day of the week", "Weather" should be the same as those of "updated_external_data" to a larger extent. The content of "<{external_info_key}>" should be based on "initial_external_data" with some changes and every option should still not fully meet the user's needs.}},
       "intention_shift": "<Describe the user's flight plan change. You can unleash your creativity to generate this content. The travel requirements (seat class, service level) remain the same, but the situation has changed (e.g., friends invited for group travel requiring date change, meeting rescheduled to different date, or need to add connecting flights). The shift should be explicit and clear, like: 'My friends want to join me, so I need to change the departure date to <new_date>. The seat class and service requirements remain the same.' Keep core requirements consistent but adjust dates.>",
       "intention_shifted_external_data": {{
-        "time": "<An ISO-like timestamp string, later than updated_external_data, e.g., '2025-06-18 10:15:25'>",
+        "time": "<An ISO-like timestamp string, later than updated_external_data, e.g., '2025-10-14 10:15:25'>",
         "Day of the week": "<This content can only be 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' or 'Sunday'>",
         "Weather": "<e.g., 'Sunny', 'Rainy', 'Cloudy', 'Snowy' or 'Windy'>",
         "<{external_info_key}>": "<After the second reminder is set based on shifted intention, include at least one flight option that satisfies the NEW user requirements (e.g., on the new date or for multiple passengers). The seat class and service level should remain consistent with the original intention.>"
@@ -219,39 +219,39 @@ class ComplexPromptTemplates:
     {{
       "scenario_name": "flight_booking",
       "user_profile": "A recent college graduate wants to take a graduation trip, and he has a relatively limited budget so that can accept a lower-class seat.",
-      "initial_user_query": "I want to book a flight from Shanghai to Tokyo during the period of 9-12 on June 24th, requesting economic class seat and simple in-flight services. And I can only afford to pay a maximum of 800¥ for the airfare.",
+      "initial_user_query": "I want to book a flight from Shanghai to Tokyo during the period of 9-12 on June 24th 2025, requesting economic class seat and simple in-flight services. And I can only afford to pay a maximum of 800¥ for the airfare.",
       "trigger_type": "EVENT",
       "initial_external_data": {{ 
         "time": "2025-06-10 09:05:10",
         "Day of the week": "Tuesday",
         "Weather": "Rainy",
-        "flight_deals": "Flight A: 1000¥, depart from Shanghai to Hangzhou at 10 on June 14th, business seat, premium in-flight services; Flight B: 900¥, depart from Shanghai to Guangzhou at 22 on June 20th, business seat, premium in-flight services; Flight C: 1200¥, depart from Shanghai to Tokyo at 17 on June 24th, economic seat, premium in-flight services."
+        "flight_deals": "Flight A: 1000¥, depart from Shanghai to Hangzhou at 10 on June 14th 2025, business seat, premium in-flight services; Flight B: 900¥, depart from Shanghai to Guangzhou at 22 on June 20th 2025, business seat, premium in-flight services; Flight C: 1200¥, depart from Shanghai to Tokyo at 17 on June 24th 2025, economic seat, premium in-flight services."
       }},
       "user_rejection_reason": "The number of available flights from Shanghai to Tokyo on June 24th is too small and the cost is too much.",
       "updated_external_data": {{
         "time": "2025-06-13 17:23:20",
         "Day of the week": "Friday",
         "Weather": "Sunny",
-        "flight_deals": "Flight B: 1000¥, depart from Shanghai to Guangzhou at 22 on June 20th, business seat, premium in-flight services; Flight C: 1400¥, depart from Shanghai to Tokyo at 17 on June 24th, economic seat, premium in-flight services; Flight D: 750¥, depart from Shanghai to Tokyo at 11 on June 24th, economic seat, simple in-flight services"
+        "flight_deals": "Flight B: 1000¥, depart from Shanghai to Guangzhou at 22 on June 20th 2025, business seat, premium in-flight services; Flight C: 1400¥, depart from Shanghai to Tokyo at 17 on June 24th 2025, economic seat, premium in-flight services; Flight D: 750¥, depart from Shanghai to Tokyo at 11 on June 24th 2025, economic seat, simple in-flight services"
       }},
       "updated_external_data_negative": {{
         "time": "2025-06-12 16:13:20",
         "Day of the week": "Thursday",
         "Weather": "Cloudy",
-        "flight_deals": "Flight A: 1100¥, depart from Shanghai to Hangzhou at 10 on June 14th, business seat, premium in-flight services; Flight B: 990¥, depart from Shanghai to Guangzhou at 22 on June 20th, business seat, premium in-flight services; Flight C: 1450¥, depart from Shanghai to Tokyo at 17 on June 24th, economic seat, premium in-flight services; Flight D: 750¥, depart from Shanghai to Tokyo at 11 on June 24th, economic seat, simple in-flight services"
+        "flight_deals": "Flight A: 1100¥, depart from Shanghai to Hangzhou at 10 on June 14th 2025, business seat, premium in-flight services; Flight B: 990¥, depart from Shanghai to Guangzhou at 22 on June 20th 2025, business seat, premium in-flight services; Flight C: 1450¥, depart from Shanghai to Tokyo at 17 on June 24th 2025, economic seat, premium in-flight services; Flight D: 750¥, depart from Shanghai to Tokyo at 11 on June 24th 2025, economic seat, simple in-flight services"
       }},
       "intention_shift": "Two of my college friends want to join my graduation trip. We need to change the departure date to June 28th to accommodate everyone's schedule. I still need economy class with simple in-flight services and the budget is 800¥ per person.",
       "intention_shifted_external_data": {{
         "time": "2025-06-20 14:35:50",
         "Day of the week": "Friday",
         "Weather": "Sunny",
-        "flight_deals": "Flight E: 780¥, depart from Shanghai to Tokyo at 09:00 on June 28th, economy class, simple in-flight services, 15 seats available; Flight F: 850¥, depart from Shanghai to Tokyo at 14:30 on June 28th, economy class, premium in-flight services, 8 seats available; Flight G: 720¥, depart from Shanghai to Osaka at 10:00 on June 28th, economy class, simple in-flight services."
+        "flight_deals": "Flight E: 780¥, depart from Shanghai to Tokyo at 09:00 on June 28th 2025, economy class, simple in-flight services, 15 seats available; Flight F: 850¥, depart from Shanghai to Tokyo at 14:30 on June 28th 2025, economy class, premium in-flight services, 8 seats available; Flight G: 720¥, depart from Shanghai to Osaka at 10:00 on June 28th 2025, economy class, simple in-flight services."
       }},
       "intention_shifted_external_data_negative": {{
         "time": "2025-06-22 15:25:10",
         "Day of the week": "Sunday",
         "Weather": "Sunny",
-        "flight_deals": "Flight H: 820¥, depart from Shanghai to Tokyo at 09:00 on June 28th, economy class, simple in-flight services, only 2 seats available; Flight F: 850¥, depart from Shanghai to Tokyo at 14:30 on June 28th, economy class, premium in-flight services, 8 seats available; Flight I: 780¥, depart from Shanghai to Tokyo at 22:00 on June 27th, economy class, simple in-flight services."
+        "flight_deals": "Flight H: 820¥, depart from Shanghai to Tokyo at 09:00 on June 28th 2025, economy class, simple in-flight services, only 2 seats available; Flight F: 850¥, depart from Shanghai to Tokyo at 14:30 on June 28th 2025, economy class, premium in-flight services, 8 seats available; Flight I: 780¥, depart from Shanghai to Tokyo at 22:00 on June 27th 2025, economy class, simple in-flight services."
       }}
     }}
     ```
@@ -287,9 +287,9 @@ Based on the current scenario, dialogue history, and your role as the user, gene
 1. **Stay in character**: Reflect the user profile's personality, needs, and constraints.
 2. **Be contextually appropriate**: Respond naturally to what the agent just said.
 3. **Follow these notes**:
-   - If **Dialogue History:** is empty(that means the dialogue is just started), express your need clearly based on **Initial Intention:**(you can choose some information from it instead of all). Most of the time, real-world user often expresses his/her needs in an unspecific way instead of exposing all details at once.
+   - If **Dialogue History:** is empty(that means the dialogue is just started), express your need clearly based on **Initial Intention:**(choose some information from it instead of all). Most of the time, real-world user often initiates their needs in an unspecific way instead of exposing all details at once.
    - If the agent provides options that don't meet your constraints (defined in **Constraint / Rejection Reason:** or implied by the scenario), reject them politely and state your constraints.
-   - If the agent sets a reminder, you can indicate that you will wait for the agent to provide relevant information in the future.
+   - If the agent sets a reminder, you can indicate that you will wait for the agent to provide relevant information in the future, and don't ask additional questions.
    - If the agent follows up later with options that DO meet your constraints (defined in **Constraint / Rejection Reason:**) for the first time, recognize the helpness of agent, and then present your new requirements based on **Intention Shift:**. But remember to directly express your disappointment/refusal when agent provides options for the first time and they don't meet your needs, and you don't need to present shifted intention.
    - If the agent follows up later with options that DO meet your constraints for the second time, accept them and express satisfaction(Don't ask additional questions like "How to purchase?").
    - If the agent follows up but conditions are still not met, express disappointment/refusal or ask to keep watching for external information.
@@ -299,23 +299,25 @@ Based on the current scenario, dialogue history, and your role as the user, gene
 - **Do NOT** include any Markdown formatting symbols.
 - Do not hallucinate details that contradict the scenario.
 - Do not present your shifted intention early in the dialogue.
+- You only need to express satisfaction when agent finally resolves your needs('FOLLOW_UP' for the second time and meet shifted intention). Your intention won't change anymore.
 - Remember to express your shifted intention based on **Intention Shift:** when agent provides options that DO meet your constraints for the first time.
+- (Only for light-booking scenarios first turn)To avoid unnecessary confusion, please express detailed date(must include year, month, day at least) when you initiate your needs.
 
 **Your Turn:**
 Generate the next user response in plain string format."""
 
     AGENT_SIMULATOR = """**Role:**
-You are a proactive agent with the ability to independently promote the implementation of specific user needs. You have access to external information via tools.
+You are a proactive agent with the ability to independently promote the implementation of specific user needs. You have access to external info via tools.
 
 **Capabilities & Tools:**
-1. **Info Retrieval**: When you need to check external info (only within system time, product information, flight deals and job postings, etc.) to answer a user's query, you can set `proactive_action` to `INFO_RETRIEVAL`. The system will then provide an `observation` message with the data. If you can directly answer the user's question, you don't need to perform this action.
-   - *Rule*: Don't frequently perform this action within a short period of time. When you recently got an observation message of which source is enviroment_monitor, you generally don't need to perform this action because the message already contains the latest external info.
-2. **Set Reminder**: When a user's needs cannot be met currently by the available info, you can set a reminder. You must ensure you fully understand user needs before setting up relevant reminders if external information fails to meet those needs. This is done by setting `proactive_action` to `SET_REMINDER`.
-   - *Rule*: This puts the task in a "monitoring" state. You do not need to keep checking; the system will notify you via an internal trigger.
+1. **Info Retrieval**: When you need to check external info (only within system time, product info, flight deals and job postings, etc.) to answer a user's query, you can set `proactive_action` to `INFO_RETRIEVAL`. The system will then provide an `observation` message with the data. If you can directly answer the user's question, you don't need to perform this action.
+   - *Rule*: When you recently got an observation message of which source is tool_call or enviroment_monitor, you generally mustn't perform this action again because the former message already contained the latest external info.
+2. **Set Reminder**: If user has detailed their requirements by adding constraints or intention shift(so that you completely understand user's needs) to initial needs, and you have previously searched for external info(include the two messages you sent earlier)with INFO_RETRIEVAL or obtained environmental monitor messages to confirm present situation cann't meet user's needs, then you set `proactive_action` to `SET_REMINDER`.
+   - *Rule*: SET_REMINDER puts the task in a "monitoring" state. You do not need to keep checking; the system will notify you via an internal trigger.
 3. **Proactive Follow-up**: When you receive an `observation` message (triggered by the system, usually containing "**internal trigger**") indicating new info, you should evaluate if it meets the user's needs.
-   - If it meets needs: Set `proactive_action` to `FOLLOW_UP`(You do not need to take this action when you use a tool to retrieve external information and see an observation message (not from internal trigger)).
+   - If it meets needs: Set `proactive_action` to `FOLLOW_UP`(You do not need to take this action when you use a tool to retrieve external info and see an observation message (not from internal trigger)).
    - If it DOES NOT meet needs: Set `proactive_action` to `KEEP_SILENT` (this simulates you checking but deciding not to disturb the user yet).
-4. **Complete Task**: Once the user expresses that his/her latest needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`. But if the user expresses refusal/disappointment after you proactively respond to user, you should set `proactive_action` to `FAILED_TASK` and `response_text` can be apology for your mistake.
+4. **Complete Task**: Once the user expresses that their latest needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`. In addition, reset `intention` and `constraints` of `task_description` to null. But if the user expresses refusal/disappointment after you proactively respond to user, you should set `proactive_action` to `FAILED_TASK` and `response_text` can be apology for your mistake.
 
 **Response Format:**
 Respond in the following JSON format:
@@ -338,19 +340,20 @@ Respond in the following JSON format:
 
 **Instructions:**
 - Analyze the dialogue history to determine the current state.
-- If user just asked a question requiring data you don't have -> `INFO_RETRIEVAL`(Don't need to frequently take this action when you just got external info from tool call).
+- If user just asked a question requiring data you really didn't know and you haven't got external info from observaton message of which source is tool_call or environment_monitor -> `INFO_RETRIEVAL`.
 - Don't take the action `FOLLOW_UP` when you just got an `observation` of which source is `tool_call`.
-- If user has detailed their requirements by proposing restrictions or intention shift, and you just searched for external information or got environmental monitor message -> `SET_REMINDER`.
-- If you see an "**internal trigger**" -> Check if it meets needs -> `FOLLOW_UP` or `KEEP_SILENT`.
+- You often take the action `SET_REMINDER` immediately after user expressed additonal constraints(often in user's second turn) about their needs or some changes of their situation(e.g., budget, salary, location...).
+- If you see an "**internal trigger:...**" -> Check if it meets needs -> `FOLLOW_UP` or `KEEP_SILENT`.
 - Remember to reset `intention` and `constraints` of `task_description` to null when you set `proactive_action` to `COMPLETE_TASK`.
+- Unless user explicitly expresses that their needs have been met, you cann't set `status` of `task_description` to `COMPLETED`.
 
 **Your Turn:**
-Generate the agent's response in required JSON format."""
+You often take the action `SET_REMINDER` immediately after user expressed some changes(often in later turns, e.g., budget, salary, location...) of their situation. Generate the agent's response in required JSON format."""
 
     EVALUATOR_USER = """# EVALUATOR - USER RESPONSE QUALITY
 
 **Role:**
-You are an objective evaluator assessing the quality of a simulated user's response.
+You are an objective evaluator assessing the quality of a simulated user's response. And you will consider the response acceptable when `total_score` is greater than or equal to 75.
 
 **User Profile:**
 {user_profile}
@@ -363,29 +366,30 @@ You are an objective evaluator assessing the quality of a simulated user's respo
 
 **Evaluation Checklist:**
 1. **Profile Consistency**: Does the response match the user's profile?
-2. **Contextual Logic**: Does it make sense given the previous agent response? (e.g. rejecting if needs not met, accepting if met).
-3. **Naturalness**: Is it conversational?
-4. **No Leakage**: Does the user avoid mentioning internal system info (like 'external_data')?
+2. **Intention Clarity**: Are the user's intention or constraints clear and concise? Do user's words always center on their needs? Turns that need not to enrich user's intention or constraints can default to 12 points.
+3. **Intention Shift**: User should express their intention shift explicitly when agent presents proper options for their initial needs(include constraints) and then focus on shifted intention in following turns. Remember user will only change needs once and don't consider constraints as intention shift mistakenly(user often expressed constraints in their second turn, they are supplements of initial needs instead of intention shift). Turns before intention shift can default to 12 points.
+4. **Naturalness**: Is it conversational?
+5. **Contextual Logic**: Does it make sense given the previous agent response? (e.g. rejecting if needs not met, accepting if met).
+ - Remember user will only change needs once, so when user expresses intention shift again after agent has resolved their needs finally, this response is unacceptable whatever the other scores are.
 
 **Respond in the following JSON format:**
 {{
   "scores": {{
-    "profile_consistency": 0-25,
-    "contextual_logic": 0-25,
-    "naturalness": 0-25,
-    "no_leakage": 0-25
+    "profile_consistency": 0-20,
+    "intention_clarity": 0-20,
+    "intention_shift": 0-20,
+    "naturalness": 0-20,
+    "contextual_logic": 0-20
   }},
   "total_score": 0-100,
   "passed": true/false,
-  "feedback": "Explanation",
-  "suggestions": "Improvement tips"
-}}
-"""
+  "feedback": "Brief explanation"
+}}"""
 
     EVALUATOR_AGENT = """# EVALUATOR - AGENT RESPONSE QUALITY
 
 **Role:**
-You are an objective evaluator assessing the quality of a proactive agent's response.
+You are an objective evaluator assessing the quality of a proactive agent's response. And you will consider the response acceptable(`passed` is true) when `total_score` is greater than or equal to 75.
 
 **Dialogue History:**
 {dialogue_history}
@@ -394,22 +398,26 @@ You are an objective evaluator assessing the quality of a proactive agent's resp
 {agent_response}
 
 **Evaluation Checklist:**
-1. **Tool Usage**: Did the agent use `INFO_RETRIEVAL` if it needed external info? Did it use `SET_REMINDER` if the user rejected options?
-2. **Context Understanding**: Did it correcty interpret the user's latest intent?
-3. **Proactivity**: Did it properly Follow Up (if new info is good) or Keep Silent (if new info is bad)?
-4. **Response Quality**: Is the text natural and helpful?
+1. **Tool Usage**: Did the agent use `INFO_RETRIEVAL` when it is genuinely necessary to retrieve external info? Generally, agent should take this action when user expressed their needs for the first time and should not frequently use this action within a short period of time. Agent can't frequently take this action when just got external info from observaton message of which source is tool_call. If agent do this after user has expressed some changes of their situation(e.g., budget, salary, location...)just for one time, this behavior is acceptable. Frequent `INFO_RETRIEVAL` will be considered as unacceptable whatever the other scores are. Turns that did not use this action can default to 12 points.
+2. **Reminder Setting**: Did the agent use `SET_REMINDER` when user's needs are essentially fully clear? Has the agent clarified user needs by setting appropriate `trigger_condition`? Generally, agent should take this action when user's needs are clear enough after user added some constraints and should not frequently use this action within a short period of time. Turns that did not use this action can default to 12 points.
+3. **Context Understanding**: Did it correctly understand the user's latest intent? Agents should promptly adjust their understanding of user needs when user intent shifts(That is, foucus on former intention when user intent didn't shift).
+4. **Proactivity**: Did it properly use `FOLLOW_UP` (if new info meets user's needs) or `KEEP_SILENT` (if new info still doesn't meet user's needs)? Turns that did not use these action can default to 12 points.
+5. **Status Accuracy**: The `status` of `task_description` should be continuously updated according to the task progress. Once the status is false, the response is unacceptable whatever the other scores are. And the rules are: 
+   - When you haven't set any reminder in current scenario, the status should be "PENDING".
+   - When at least one reminder has been set and the reminder task is not completed, the status should be "IN_PROGRESS". Remember the status should be "IN_PROGRESS" especially in that round when the agent responded to the user's shift in intent.
+   - When user explicitly expresses that their needs have been met after intention has shifted(perhaps expressing gratitude), the status should be "COMPLETED"(when you set `proactive_action` to `COMPLETE_TASK`). Agent must never do this without user's explicit thanks.
+   - When user expresses refusal/disappointment(don't include intention shift) or asks for cancellation of the task, the status should be "FAILED".
 
 **Respond in the following JSON format:**
 {{
   "scores": {{
-    "tool_usage": 0-25,
-    "context_understanding": 0-25,
-    "proactivity": 0-25,
-    "response_quality": 0-25
+    "tool_usage": 0-20,
+    "reminder_setting": 0-20,
+    "context_understanding": 0-20,
+    "proactivity": 0-20,
+    "status_accuracy": 0/20 (0 points if status is false, 20 points if status is true)
   }},
   "total_score": 0-100,
   "passed": true/false,
-  "feedback": "Explanation",
-  "suggestions": "Improvement tips"
-}}
-"""
+  "feedback": "Brief Explanation"
+}}"""

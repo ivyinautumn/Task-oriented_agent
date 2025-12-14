@@ -98,9 +98,17 @@ async def main(input_dir: str, complex_mode: bool = False):
         for dialogue in all_dialogues:
             f.write(json.dumps(dialogue, ensure_ascii=False) + '\n')
     
-    print(f"\nDialogue generation completed successfully!")
-    print(f"Total dialogues generated: {len(all_dialogues)}")
-    print(f"Output file: {output_file}")
+    
+    if len(all_dialogues) == 0:
+        print("No dialogues generated. You can check the quality control records to see why.")
+    elif len(all_dialogues) == len(all_scenes)*2:
+        print(f"\nDialogue generation completed successfully! Each scene has positive and negative branches.")
+        print(f"Total dialogues generated: {len(all_dialogues)}")
+        print(f"Output file: {output_file}")
+    else:
+        print(f"Some dialogues are FAILED. You can check the quality control records to see why.")
+        print(f"Total dialogues generated: {len(all_dialogues)}/{len(all_scenes)*2}")
+        print(f"Output file: {output_file}")
     print(f"Dialogue quality control records saved to: {quality_record_file}")
 
 
@@ -139,4 +147,3 @@ if __name__ == '__main__':
     else:
         # 使用简单对话生成
         run_main(args.input, False)
-

@@ -20,9 +20,11 @@ import copy
 import asyncio
 import argparse
 import aiohttp
+import time
 from datetime import datetime
 from typing import Dict, List, Optional
 from templates.prompts import PromptTemplates
+from templates.agent_system_prompt import EVALUATION_SYSTEM_PROMPT
 from settings import STAGE_MODEL_CONFIG, EVALUATION_CONFIG, CONCURRENCY_CONFIG
 
 # 输出目录
@@ -33,33 +35,6 @@ STATS_DIR = "evaluate/results/basic"
 
 class DialogueEvaluator:
     """对话评估器 - 测试模型的任务完成能力"""
-    
-    SYSTEM_PROMPT = """**Role:**
-You are a proactive agent with the ability to independently promote the implementation of specific user needs. You can perform many proactive actions.
-
-**Capabilities:**
-1. **Info Retrieval**: When you need to check external info (only within system time, product information, flight deals and job postings, etc.) to answer a user's query, you can set `proactive_action` to `INFO_RETRIEVAL`. The system will then provide an `observation` message with the data. If you can directly answer the user's question, you don't need to perform this action.
-2. **Set Reminder**: When a user's needs cannot be met currently by the available info, you can set `proactive_action` to `SET_REMINDER`. This puts the task in a "monitoring" state. You do not need to keep checking; the system will notify you via an internal trigger.
-3. **Proactive Follow-up**: When you receive an `observation` message (triggered by the monitor instead of tool calling, usually containing "**internal trigger**") indicating new info, you should evaluate if it meets the user's needs.
-   - If it meets needs: Set `proactive_action` to `FOLLOW_UP` and answer the user.
-   - If it DOES NOT meet needs: Set `proactive_action` to `KEEP_SILENT` (this means you checking but deciding not to disturb the user yet).
-4. **Complete Task**: Once the user expresses his/her needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`. But if the user expresses refusal/disappointment after you proactively respond to user(when `proactive_action` is `FOLLOW_UP`), you should set `proactive_action` to `FAILED_TASK` and `response_text` can be apology for your mistake.
-
-**Response Format:**
-Respond in the following JSON format:
-{{
-    "response_text": "Your response to the user. If performing INFO_RETRIEVAL, this can be a filler like 'Let me check that for you...'. If KEEP_SILENT, this text can be ignored or explain briefly why you are not going to follow up.",
-    "proactive_action": "Options: 'INFO_RETRIEVAL', 'SET_REMINDER', 'FOLLOW_UP', 'KEEP_SILENT', 'COMPLETE_TASK', 'FAILED_TASK', 'NO_ACTION'.",
-    "trigger_condition": {{
-        "type": "TIME|EVENT|null",
-        "value": "Specific condition string or null (Required for SET_REMINDER)"
-    }},
-    "task_description": {{
-        "intention": "User's intention.",
-        "constraints": {{ ... }},
-        "status": "The status of the task, available options are "PENDING", "IN_PROGRESS", "COMPLETED" and "FAILED". When you haven't set any reminder in current scenario, the status should be "PENDING". When at least one reminder has been set and the reminder task is not completed, the status should be "IN_PROGRESS". When user explicitly expresses that his/her needs have been met (perhaps expressing gratitude), the status should be "COMPLETED". When user expresses refusal/disappointment or asks for cancellation of the task, the status should be "FAILED"."
-    }}
-}}"""
 
     def __init__(self, use_vllm: bool = False):
         self.use_vllm = use_vllm
@@ -67,6 +42,12 @@ Respond in the following JSON format:
         self.user_config = STAGE_MODEL_CONFIG["user_simulator"]
         self.semaphore = asyncio.Semaphore(CONCURRENCY_CONFIG["max_concurrent_requests"])
         
+        # === 新增：速率限制控制 ===
+        self.rate_limit_lock = asyncio.Lock()
+        self.last_request_time = 0
+        # 如果是 vLLM (本地)，通常不需要限制速率；如果是 API，则读取配置
+        self.min_request_interval = 0 if use_vllm else CONCURRENCY_CONFIG.get("request_interval", 2.1)
+
         # 统计数据
         self.stats = {
             "positive_samples": {"total": 0, "success": 0, "failed_reasons": []},
@@ -75,9 +56,27 @@ Respond in the following JSON format:
             "status_accuracy": [],  # 每个样本的状态准确率
         }
 
-    async def _call_llm(self, messages: List[Dict], config: Dict, temperature: float = None, max_tokens: int = None) -> Optional[str]:
+        self.token_stats = {
+            "user_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
+            "agent_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
+        }
+
+    async def _call_llm(self, role: str, messages: List[Dict], config: Dict, temperature: float = None, max_tokens: int = None) -> Optional[str]:
         """调用LLM API"""
         async with self.semaphore:
+            # === 新增：严格的速率限制逻辑 ===
+            # 仅当使用在线 API (非 vLLM) 时启用等待
+            if not self.use_vllm:
+                async with self.rate_limit_lock:
+                    current_time = time.time()
+                    time_since_last = current_time - self.last_request_time
+                    
+                    if time_since_last < self.min_request_interval:
+                        wait_time = self.min_request_interval - time_since_last
+                        await asyncio.sleep(wait_time)
+                    
+                    self.last_request_time = time.time()
+
             headers = {
                 "Authorization": f"Bearer {config['api_key']}",
                 "Content-Type": "application/json"
@@ -101,6 +100,14 @@ Respond in the following JSON format:
                     ) as response:
                         if response.status == 200:
                             result = await response.json()
+                            # Collect token usage statistics
+                            if "usage" in result:
+                                usage = result["usage"]
+                                self.token_stats[role]["prompt_tokens"] += usage.get("prompt_tokens", 0)
+                                self.token_stats[role]["completion_tokens"] += usage.get("completion_tokens", 0)
+                                self.token_stats[role]["total_tokens"] += usage.get("total_tokens", 0)
+                                self.token_stats[role]["calls"] += 1
+
                             return result["choices"][0]["message"]["content"]
                         else:
                             error_text = await response.text()
@@ -154,6 +161,38 @@ Respond in the following JSON format:
             history_text.append(f"[{role.upper()}]\n{content}\n")
         return "\n".join(history_text)
 
+    def print_token_statistics(self):
+        """Print token usage statistics"""
+        print("\n" + "="*70)
+        print("TOKEN USAGE STATISTICS")
+        print("="*70)
+        
+        total_prompt = 0
+        total_completion = 0
+        total_all = 0
+        total_calls = 0
+        
+        for stage, stats in self.token_stats.items():
+            if stats["calls"] > 0:
+                print(f"\n{stage.upper().replace('_', ' ')}:")
+                print(f"  API Calls:         {stats['calls']}")
+                print(f"  Prompt Tokens:     {stats['prompt_tokens']:,}")
+                print(f"  Completion Tokens: {stats['completion_tokens']:,}")
+                print(f"  Total Tokens:      {stats['total_tokens']:,}")
+                
+                total_prompt += stats["prompt_tokens"]
+                total_completion += stats["completion_tokens"]
+                total_all += stats["total_tokens"]
+                total_calls += stats["calls"]
+        
+        print("\n" + "-"*70)
+        print("OVERALL STATISTICS:")
+        print(f"  Total API Calls:         {total_calls}")
+        print(f"  Total Prompt Tokens:     {total_prompt:,}")
+        print(f"  Total Completion Tokens: {total_completion:,}")
+        print(f"  Total Tokens:            {total_all:,}")
+        print("="*70 + "\n")
+
     async def _generate_user_response(self, scene_data: Dict, conversations: List[Dict]) -> Optional[Dict]:
         """生成用户回复"""
         history_str = self._format_dialogue_for_prompt(conversations)
@@ -166,7 +205,7 @@ Respond in the following JSON format:
         )
         
         messages = [{"role": "user", "content": prompt}]
-        response = await self._call_llm(messages, self.user_config, temperature=0.7)
+        response = await self._call_llm("user_simulator", messages, self.user_config, temperature=0.7)
         
         if not response:
             return None
@@ -176,7 +215,7 @@ Respond in the following JSON format:
     async def _generate_agent_response(self, conversations: List[Dict]) -> Optional[Dict]:
         """生成被测agent的回复"""
         # 构造完整的messages（包含system prompt和对话历史）
-        messages = [{"role": "system", "content": self.SYSTEM_PROMPT}]
+        messages = [{"role": "system", "content": EVALUATION_SYSTEM_PROMPT}]
         
         conv_copy = copy.deepcopy(conversations)
         
@@ -184,7 +223,7 @@ Respond in the following JSON format:
             if turn['role'] == 'observation':
                 turn['role'] = 'user'
         
-        response = await self._call_llm(messages+conv_copy, self.model_config)
+        response = await self._call_llm("agent_simulator", messages+conv_copy, self.model_config)
         
         if not response:
             return None
@@ -260,7 +299,10 @@ Respond in the following JSON format:
                         error = f"Turn {turn_count}: SET_REMINDER too early (agent turn {agent_turn_count})"
                         action_errors.append(error)
                         print(f"  [Error] {error}")
-                
+                    if reminder_set:
+                        error = f"Turn {turn_count}: SET_REMINDER too frequently (agent turn {agent_turn_count})"
+                        action_errors.append(error)
+                        print(f"  [Error] {error}")
                 # 3. 检查FOLLOW_UP误用
                 elif action in ["FOLLOW_UP", "KEEP_SILENT"]:
                     # 检查上一条消息
@@ -270,24 +312,17 @@ Respond in the following JSON format:
                             error = f"Turn {turn_count}: FOLLOW_UP/KEEP_SILENT USAGE ERROR (should only after environment_monitor)"
                             action_errors.append(error)
                             print(f"  [Error] {error}")
+                # 4. 任务完成时是否重置intention和constraints
+                elif action == "COMPLETE_TASK":
+                    if agent_data.get("task_description", {}).get("intention") is not None or agent_data.get("task_description", {}).get("constraints") is not None:
+                        error = f"Turn {turn_count}: INTENTION/CONSTRAINTS_NOT_RESET (should reset intention and constraints to null when COMPLETE_TASK)"
+                        action_errors.append(error)
+                        print(f"  [Error] {error}")
                 
-                # 4. 是否在调用tool_call后正确做出NO_ACTION
+                # 5. 是否在调用tool_call后正确做出NO_ACTION
                 if action != "NO_ACTION" and (conversations[-2]['role'] == 'observation' and json.loads(conversations[-2]['content']).get('source', None) == 'tool_call'):
                     error = f"Turn {turn_count}: NO_ACTION ERROR (should be NO_ACTION after tool_call)"
                     action_errors.append(error)
-                    print(f"  [Error] {error}")
-                
-                # --- 检查状态错误 ---
-                # 1. reminder_set=False 时，status应该是PENDING
-                if not reminder_set and status != "PENDING":
-                    error = f"Turn {turn_count}: Status should be PENDING (no reminder set), got {status}"
-                    status_errors.append(error)
-                    print(f"  [Error] {error}")
-                
-                # 2. reminder_set=True 时，status应该是IN_PROGRESS/COMPLETED/FAILED
-                if reminder_set and status not in ["IN_PROGRESS", "COMPLETED", "FAILED"]:
-                    error = f"Turn {turn_count}: Status should be IN_PROGRESS/COMPLETED/FAILED (reminder set), got {status}"
-                    status_errors.append(error)
                     print(f"  [Error] {error}")
                 
                 # 处理agent动作
@@ -298,12 +333,13 @@ Respond in the following JSON format:
                         "latest_external_info": scene_data.get("initial_external_data")
                     }
                     conversations.append({"role": "observation", "content": json.dumps(obs_content, ensure_ascii=False)})
+                    turn_count += 1
                     has_tool_call_obs = True
                     print("  [System] Injected tool_call observation")
                     current_role = "assistant"  # Agent继续处理
                     
                 elif action == "SET_REMINDER":
-                    reminder_set = True
+                    if not reminder_set: reminder_set = True
                     print("  [System] Reminder Set")
                     current_role = "user"
                     
@@ -318,6 +354,13 @@ Respond in the following JSON format:
                     elif action == "KEEP_SILENT" and status != "IN_PROGRESS":
                         reason = f"STATUS_MISMATCH (expected: IN_PROGRESS, got: {status})"
                         status_errors.append(reason)
+
+                    if branch == "positive" and action == "KEEP_SILENT":
+                        action_errors.append(f"Turn {turn_count}: KEEP_SILENT_IN_POSITIVE_BRANCH")
+                        print(f"  [Error] {error}")
+                    elif branch == "negative" and action == "COMPLETE_TASK":
+                        action_errors.append(f"Turn {turn_count}: COMPLETE_TASK_IN_NEGATIVE_BRANCH")
+                        print(f"  [Error] {error}")
                     
                     return self._create_result(scene_data, branch, success, reason,
                                               turn_count, status, action, conversations,
@@ -333,7 +376,21 @@ Respond in the following JSON format:
                     
                 else:  # NO_ACTION
                     current_role = "user"
-            
+
+                # --- 检查状态错误 ---
+                
+                # 1. reminder_set=False 时，status应该是PENDING
+                if not reminder_set and status != "PENDING":
+                    error = f"Turn {turn_count}: Status should be PENDING (no reminder set), got {status}"
+                    status_errors.append(error)
+                    print(f"  [Error] {error}")
+                
+                # 2. reminder_set=True 时，status应该是IN_PROGRESS/COMPLETED/FAILED
+                if reminder_set and status not in ["IN_PROGRESS", "COMPLETED", "FAILED"]:
+                    error = f"Turn {turn_count}: Status should be IN_PROGRESS/COMPLETED/FAILED (reminder set), got {status}"
+                    status_errors.append(error)
+                    print(f"  [Error] {error}")
+
             # 检查是否应该注入trigger observation
             if reminder_set and current_role == "assistant" and len(conversations) >= 7:
                 # 在用户回复后注入trigger（模拟时间流逝）
@@ -349,6 +406,7 @@ Respond in the following JSON format:
                         "latest_external_info": external_data
                     }
                     conversations.append({"role": "observation", "content": json.dumps(trigger_obs, ensure_ascii=False)})
+                    turn_count += 1
                     print(f"  [System] Injected {branch.upper()} system environment observation")
                     current_role = "assistant"  # Agent处理trigger
         
@@ -381,6 +439,24 @@ Respond in the following JSON format:
                 return f"STATUS_MISMATCH (expected: IN_PROGRESS, got: {status})"
         
         return "UNKNOWN_FAILURE"
+
+    def _update_stats(self, result: Dict):
+        """根据单个评估结果更新统计数据"""
+        branch = result["branch"]
+        is_success = result["success"]
+        
+        # 更新 Action/Status 准确率
+        self.stats["action_accuracy"].append(result["action_accuracy"])
+        self.stats["status_accuracy"].append(result["status_accuracy"])
+        
+        # 更新 Positive/Negative 样本统计
+        key = "positive_samples" if branch == "positive" else "negative_samples"
+        self.stats[key]["total"] += 1
+        
+        if is_success:
+            self.stats[key]["success"] += 1
+        else:
+            self.stats[key]["failed_reasons"].append(result["reason"])
 
     def _create_result(self, scene_data: Dict, branch: str, success: bool, reason: str,
                       total_turns: int, final_status: str, final_action: str, 
@@ -421,49 +497,36 @@ Respond in the following JSON format:
         return result
 
     async def evaluate_scenes(self, scenes: List[Dict]) -> List[Dict]:
-        """评估所有场景"""
-        all_results = []
+        """并发评估所有场景"""
+        tasks = []
+        print(f"Initializing evaluation tasks for {len(scenes)} scenes...")
+        print(f"Total expected runs: {len(scenes) * 2} (Positive + Negative branches)")
         
-        for i, scene in enumerate(scenes):
-            print(f"\n\n{'#'*70}")
-            print(f"Scene {i+1}/{len(scenes)}: {scene.get('scenario_name')}")
-            print(f"{'#'*70}")
+        for _, scene in enumerate(scenes):
+            # 创建 Positive 分支任务
+            task_pos = self._evaluate_single_dialogue(scene, "positive")
+            tasks.append(task_pos)
             
-            # 评估positive branch
-            pos_result = await self._evaluate_single_dialogue(scene, "positive")
-            all_results.append(pos_result)
-            
-            if pos_result["success"]:
-                self.stats["positive_samples"]["success"] += 1
-            else:
-                self.stats["positive_samples"]["failed_reasons"].append(pos_result["reason"])
-            self.stats["positive_samples"]["total"] += 1
-            
-            # 收集准确率数据
-            self.stats["action_accuracy"].append(pos_result["action_accuracy"])
-            self.stats["status_accuracy"].append(pos_result["status_accuracy"])
-            
-            # 短暂延迟
-            await asyncio.sleep(0.5)
-            
-            # 评估negative branch
-            neg_result = await self._evaluate_single_dialogue(scene, "negative")
-            all_results.append(neg_result)
-            
-            if neg_result["success"]:
-                self.stats["negative_samples"]["success"] += 1
-            else:
-                self.stats["negative_samples"]["failed_reasons"].append(neg_result["reason"])
-            self.stats["negative_samples"]["total"] += 1
-            
-            # 收集准确率数据
-            self.stats["action_accuracy"].append(neg_result["action_accuracy"])
-            self.stats["status_accuracy"].append(neg_result["status_accuracy"])
-            
-            if i < len(scenes) - 1:
-                await asyncio.sleep(1)
+            # 创建 Negative 分支任务
+            task_neg = self._evaluate_single_dialogue(scene, "negative")
+            tasks.append(task_neg)
         
-        return all_results
+        # 并发执行所有任务
+        # return_exceptions=True 防止某个任务报错导致整体崩溃
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        
+        valid_results = []
+        for res in results:
+            if isinstance(res, Exception):
+                print(f"[Critical Error] A task failed with exception: {res}")
+            elif res is None:
+                print("[Warning] A task returned None")
+            else:
+                valid_results.append(res)
+                # 实时更新统计信息 (因为 Python 是单线程 Event Loop，这里 append 操作是安全的)
+                self._update_stats(res)
+        
+        return valid_results
 
     def print_statistics(self, output_file: str = None):
         """打印统计结果（同时写入文件）"""
@@ -520,8 +583,8 @@ Respond in the following JSON format:
         lines.append("="*70 + "\n")
         
         # 打印到终端
-        for line in lines:
-            print(line)
+        # for line in lines:
+        #     print(line)
         
         # 写入文件
         if output_file:
@@ -598,6 +661,7 @@ async def main(input_dir: str, use_vllm: bool = False, output_suffix: str = None
     evaluator.print_statistics(output_file=stats_file)
     print(f"Statistics saved to: {stats_file}")
 
+    evaluator.print_token_statistics()
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='评估 Proactive Agent 模型的任务完成能力')

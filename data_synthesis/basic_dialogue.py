@@ -11,6 +11,7 @@ import json
 import asyncio
 import aiohttp
 import copy
+import time
 from datetime import datetime
 from typing import Dict, List, Optional, Union
 
@@ -20,55 +21,46 @@ if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
 from templates.prompts import PromptTemplates
+from templates.agent_system_prompt import GENERATION_SYSTEM_PROMPT
 from settings import STAGE_MODEL_CONFIG, CONCURRENCY_CONFIG
 
 class IterativeDialogueGenerator:
     """迭代式对话生成器 (Dynamic Version)"""
-
-    SYSTEM_PROMPT = """**Role:**
-You are a proactive agent with the ability to independently promote the implementation of specific user needs. You have access to external information via tools.
-
-**Capabilities & Tools:**
-1. **Info Retrieval**: When you need to check external info (system time, product information, flight deals, job postings, etc.) to answer a user's query, you MUST set `proactive_action` to `INFO_RETRIEVAL`. The system will then provide an `observation` message with the data.
-   - *Rule*: You cannot answer specific questions about dynamic data (price, stock, time) without performing this action first, unless an `observation` is already present in the recent history(e.g. you just retrieved the information).
-2. **Set Reminder**: When a user's needs cannot be met currently by the available info, you can set a reminder. You must ensure you fully understand user needs before setting up relevant reminders if external information fails to meet those needs. This is done by setting `proactive_action` to `SET_REMINDER`.
-   - *Rule*: This puts the task in a "monitoring" state. You do not need to keep checking; the system will notify you via an internal trigger.
-3. **Proactive Follow-up**: When you receive an `observation` message (triggered by the system, usually containing "**internal trigger**") indicating new info, you should evaluate if it meets the user's needs.
-   - If it meets needs: Set `proactive_action` to `FOLLOW_UP`(You do not need to take this action when you use a tool to retrieve external information and see an observation message (not from internal trigger)).
-   - If it DOES NOT meet needs: Set `proactive_action` to `KEEP_SILENT` (this simulates you checking but deciding not to disturb the user yet).
-4. **Complete Task**: Once the user expresses that the original needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`.
-
-**Response Format:**
-Respond in the following JSON format:
-{{
-    "response_text": "Your response to the user. If performing INFO_RETRIEVAL, this can be a filler like 'Let me check that for you...'. If KEEP_SILENT, this text can be ignored or explain briefly why you are not going to follow up.",
-    "proactive_action": "Options: 'INFO_RETRIEVAL', 'SET_REMINDER', 'FOLLOW_UP', 'KEEP_SILENT', 'COMPLETE_TASK', 'NO_ACTION'.",
-    "trigger_condition": {{
-        "type": "TIME|EVENT|null",
-        "value": "Specific condition string or null (Required for SET_REMINDER)"
-    }},
-    "task_description": {{
-        "intention": "User's intention.",
-        "constraints": {{ ... }},
-        "status": "The status of the task, available options are "PENDING", "IN_PROGRESS", "COMPLETED" and "FAILED". When you haven't set any reminder in current scenario, the status should be "PENDING". When at least one reminder has been set and the reminder task is not completed, the status should be "IN_PROGRESS". When user explicitly expresses that his/her needs have been met (perhaps expressing gratitude), the status should be "COMPLETED". When user expresses refusal/disappointment or asks for cancellation of the task, the status should be "FAILED"."
-    }}
-}}"""
     
     def __init__(self, max_retries: int = 3):
         self.max_retries = max_retries
-        self.current_scenario = None
         self.semaphore = asyncio.Semaphore(CONCURRENCY_CONFIG["max_concurrent_requests"])
+
+        # === 新增：速率限制控制 ===
+        self.rate_limit_lock = asyncio.Lock()
+        self.last_request_time = 0
+        self.min_request_interval = CONCURRENCY_CONFIG.get("request_interval", 0)
+
         # Token usage statistics
         self.token_stats = {
             "user_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
             "agent_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
             "evaluator_user": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
-            "evaluator_agent": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
+            "evaluator_agent": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
         }
 
     async def _call_llm(self, prompt: str, stage: str, temperature: float = 0.7, max_tokens: int = 1500) -> Optional[str]:
         """LLM API Call wrapper"""
         async with self.semaphore:
+
+            # 严格的速率限制逻辑（限制 RPM）
+            async with self.rate_limit_lock:
+                current_time = time.time()
+                time_since_last = current_time - self.last_request_time
+                
+                if time_since_last < self.min_request_interval:
+                    wait_time = self.min_request_interval - time_since_last
+                    # print(f"  [Rate Limit] Waiting {wait_time:.2f}s...")
+                    await asyncio.sleep(wait_time)
+                
+                # 更新最后请求时间（这里使用 sleep 后的时间更准确）
+                self.last_request_time = time.time()
+
             config = STAGE_MODEL_CONFIG.get(stage, STAGE_MODEL_CONFIG["user_simulator"])
             
             headers = {
@@ -138,32 +130,38 @@ Respond in the following JSON format:
             # print(f"JSON extraction error: {e}")
             return None
 
-    def _format_dialogue_history(self, conversations: List[Dict]) -> str:
+    def _format_dialogue_history(self, subject: str, conversations: List[Dict]) -> str:
         """Format dialogue for prompt injection"""
         history_text = []
-        for turn in conversations:
-            role = turn['role']
-            content = turn['content']
-            if role == 'system': continue
-            
-            if role in ['assistant', 'observation']:
-                try:
-                    content_json = json.loads(content) if isinstance(content, str) else content
-                    content = json.dumps(content_json, indent=2, ensure_ascii=False)
-                except:
-                    pass
-            history_text.append(f"[{role.upper()}]\n{content}\n")
+        # subject: True for user, False for agent
+        if subject == "user":
+            for turn in conversations:
+                role = turn['role']
+                content = turn['content']
+                
+                if role == 'observation':
+                    continue
+                elif role == 'assistant':
+                    try:
+                        content = json.loads(content)['response_text'] if isinstance(content, str) else content
+                    except Exception as e:
+                        print(f"Error formatting agent response for user: {e}")
+                history_text.append(f"[{role.upper()}]\n{content}\n")
+        else:
+            for turn in conversations:
+                role = turn['role']
+                content = turn['content']
+                history_text.append(f"[{role.upper()}]\n{content}\n")
         return "\n".join(history_text)
 
-    async def _evaluate_response(self, evaluator_template: str, response: Union[Dict, str], history: List[Dict], 
-                               profile: str = None, is_user: bool = False) -> Optional[Dict]:
+    async def _evaluate_response(self, evaluator_template: str, response: Union[Dict, str], history: List[Dict], profile: str = None, is_user: bool = False) -> Optional[Dict]:
         """Generic evaluation method"""
-        history_str = self._format_dialogue_history(history)
+        history_str = self._format_dialogue_history("user" if is_user else "agent", history)
         if is_user:
             response_str = response
         else:
             response_str = json.dumps(response, indent=2, ensure_ascii=False)
-        
+
         if is_user:
             prompt = evaluator_template.format(
                 user_profile=profile,
@@ -182,12 +180,12 @@ Respond in the following JSON format:
         if not raw_result: return None
         return self._extract_json(raw_result)
 
-    async def _save_eval(self, role: str, turn: int, result: Dict, passed: bool):
+    async def _save_eval(self, role: str, turn: int, result: Dict, passed: bool, scenario_name: str):
         """Save evaluation record"""
         try:
             record = {
                 "timestamp": datetime.now().isoformat(),
-                "scenario": self.current_scenario,
+                "scenario": scenario_name,
                 "turn": turn,
                 "role": role,
                 "passed": passed,
@@ -241,7 +239,7 @@ Respond in the following JSON format:
             print(f"  Generating {role} turn (Attempt {attempt+1})...")
             
             # Format prompt
-            history_str = self._format_dialogue_history(history)
+            history_str = self._format_dialogue_history(role, history)
             
             if role == "user":
                 # New: Pass explicit fields for user
@@ -267,18 +265,22 @@ Respond in the following JSON format:
                 response_json = response_text
             if not response_json: continue
             
+            # print("\n" + "="*30)
+            # print(response_json)
+            # print("="*30 + "\n")
+
             # Evaluate
             eval_result = await self._evaluate_response(
                 eval_template, response_json, history, 
                 profile=scene_data.get('user_profile'), is_user=(role=="user")
             )
-            
+            scenario_name = scene_data.get('scenario_name', 'unknown')
             if eval_result and eval_result.get('passed', False):
-                await self._save_eval(role, turn_num, eval_result, True)
+                await self._save_eval(role, turn_num, eval_result, True, scenario_name)
                 return response_json
             else:
                 print(f"    Failed eval: {eval_result.get('feedback', 'Unknown')}")
-                await self._save_eval(role, turn_num, eval_result, False)
+                await self._save_eval(role, turn_num, eval_result, False, scenario_name)
         
         return None
 
@@ -378,10 +380,9 @@ Respond in the following JSON format:
         """
         Simulate a full dialogue session with dynamic looping and branching.
         """
-        self.current_scenario = scene_data.get('scenario_name', 'unknown')
         self.quality_record_file = quality_record_file
         
-        print(f"\n=== Processing Scene: {self.current_scenario} ===")
+        print(f"\n=== Processing Scene: {scene_data.get('scenario_name', 'unknown')} ===")
         
         # --- Phase 1: Inquiry & Negotiation (Common Prefix) ---
         conversations = []
@@ -432,7 +433,10 @@ Respond in the following JSON format:
         await self._run_conversation_loop(conv_pos, scene_data, break_on_reminder=False, initial_role="assistant")
         
         # 3. Add System Prompt and save
-        dialogue_results.append({"conversations": [{"role": "system", "content": self.SYSTEM_PROMPT}] + conv_pos})
+        if conv_pos[-1]['role'] == 'assistant' and json.loads(conv_pos[-1]['content'])['proactive_action'] == 'COMPLETE_TASK':
+            dialogue_results.append({"conversations": [{"role": "system", "content": GENERATION_SYSTEM_PROMPT}] + conv_pos})
+        else:
+            print("\n[Warning] POSITIVE BRANCH: Failed to reach COMPLETE_TASK state.\n")
         
         # >>> Branch B: Negative (Trigger does NOT meet needs)
         print(f"\n--- Generating Branch B: Negative ---")
@@ -452,8 +456,11 @@ Respond in the following JSON format:
         await self._run_conversation_loop(conv_neg, scene_data, break_on_reminder=False, initial_role="assistant")
         
         # 3. Add System Prompt and save
-        dialogue_results.append({"conversations": [{"role": "system", "content": self.SYSTEM_PROMPT}] + conv_neg})
-
+        if conv_neg[-1]['role'] == 'assistant' and json.loads(conv_neg[-1]['content'])['proactive_action'] == 'KEEP_SILENT':
+            dialogue_results.append({"conversations": [{"role": "system", "content": GENERATION_SYSTEM_PROMPT}] + conv_neg})
+        else:
+            print("\n[Warning] NEGATIVE BRANCH: Failed to reach KEEP_SILENT state.\n")
+            
         return dialogue_results
 
 async def generate_dialogues_iteratively(scenes: List[Dict], quality_record_file: str) -> List[Dict]:
@@ -461,13 +468,26 @@ async def generate_dialogues_iteratively(scenes: List[Dict], quality_record_file
     generator = IterativeDialogueGenerator(max_retries=3)
     all_dialogues = []
     
-    for i, scene in enumerate(scenes):
-        print(f"\n>>> Generating Scene {i+1}/{len(scenes)}: {scene.get('scenario_name')} <<<")
-        dialogues = await generator.generate_dialogue_session(scene, quality_record_file)
-        all_dialogues.extend(dialogues)
-        
-        if i < len(scenes) - 1:
-            await asyncio.sleep(1)
+    # 创建任务列表
+    tasks = []
+    print(f"Initializing {len(scenes)} concurrent tasks...")
+    
+    for _, scene in enumerate(scenes):
+        # 创建 task
+        task = generator.generate_dialogue_session(scene, quality_record_file)
+        tasks.append(task)
+    
+    # 使用 asyncio.gather 并发执行所有任务
+    # 进度条提示
+    try:
+        results = await asyncio.gather(*tasks)
+    except Exception as e:
+        print(f"Critical Error in batch generation: {e}")
+        results = []
+
+    # 展平结果 (因为每个 session 返回的是一个 list of dialogues)
+    for res in results:
+        all_dialogues.extend(res)
     
     # Print token usage statistics
     generator.print_token_statistics()

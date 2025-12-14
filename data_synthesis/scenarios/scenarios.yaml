@@ -34,12 +34,12 @@
   initial_user_query_template: "I want to book a flight to {destination}. Are there any good deals?"
   rejection_reason_template: "That's more than I'm willing to spend. I'll wait until the price for a flight to {destination} is under {price}."
 
-- name: "consult_followup_time"
-  description: "The user temporarily disregards the current task and explicitly requests to be contacted only after a specified time point. The agent sets a TIME reminder and initiates the conversation proactively upon reaching the designated time."
-  task_description_template: "The user wants to continue the conversation about {topic}."
-  external_info_key: "context_info"
-  entity_placeholders:
-    topic: ["keep a healthy daily diet", "schedule a vacation trip plan", "apply for a credit card", "know the learning path of Python"]
-    defer_text: ["half an hour later", "tomorrow at 9:00", "next Monday morning", "in two hours"]
-  initial_user_query_template: "I'm considering {topic}. Can you give me a quick overview?"
-  rejection_reason_template: "I need some time to think. Let's talk about it again."
+# - name: "consult_followup_time"
+#   description: "The user temporarily disregards the current task and explicitly requests to be contacted only after a specified time point. The agent sets a TIME reminder and initiates the conversation proactively upon reaching the designated time."
+#   task_description_template: "The user wants to continue the conversation about {topic}."
+#   external_info_key: "context_info"
+#   entity_placeholders:
+#     topic: ["keep a healthy daily diet", "schedule a vacation trip plan", "apply for a credit card", "know the learning path of Python"]
+#     defer_text: ["half an hour later", "tomorrow at 9:00", "next Monday morning", "in two hours"]
+#   initial_user_query_template: "I'm considering {topic}. Can you give me a quick overview?"
+#   rejection_reason_template: "I need some time to think. Let's talk about it again."
