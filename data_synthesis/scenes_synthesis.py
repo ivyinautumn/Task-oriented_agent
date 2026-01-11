@@ -35,11 +35,16 @@ async def generate_scene(scenario: dict, scene_prompt_template: str, sample_inde
     format_params = {
         'scenario_description': scenario['description'],
         'scenario_name': scenario['name'],
-        'task_description_template': scenario['task_description_template'],
-        'initial_user_query_template': scenario['initial_user_query_template'],
         'external_info_key': scenario['external_info_key'],
         'rejection_reason_template': scenario['rejection_reason_template']
     }
+    nested_format_params = {}
+
+    for key in scenario.get('entity_placeholders', {}).keys():
+        item = '{' + key + '}'
+        if item in format_params['rejection_reason_template']:
+            nested_format_params[key] = random.choice(scenario.get('entity_placeholders', {})[key])
+    format_params['rejection_reason_template'] = format_params['rejection_reason_template'].format(**nested_format_params)
     
     # 为entity_placeholders填充随机值
     for key, values in scenario.get('entity_placeholders', {}).items():
@@ -50,7 +55,8 @@ async def generate_scene(scenario: dict, scene_prompt_template: str, sample_inde
             format_params[key] = random.choice(values)
 
     prompt = scene_prompt_template.format(**format_params)
-    
+    # print(prompt)
+
     # Call the LLM (使用scene_generation的模型配置)
     config = GENERATION_CONFIG["scene_generation"]
     llm_response = await llm_client.call_llm_api(
@@ -153,6 +159,7 @@ async def main(complex_mode: bool = False):
     print("STAGE 1: Concurrent Scene Generation")
     print("="*60)
 
+    total_samples = 0
     scene_tasks = []
     for scenario, template in zip(scenarios, templates):
         num_samples = GENERATION_CONFIG["samples_per_scenario"][scenario['name']]
@@ -160,6 +167,7 @@ async def main(complex_mode: bool = False):
             continue
         task = generate_scenes_for_scenario(scenario, template, num_samples, timestamp)
         scene_tasks.append(task)
+        total_samples += num_samples
 
     # 等待所有场景的scene生成完成
     all_scenes_by_scenario = await asyncio.gather(*scene_tasks)
@@ -169,14 +177,21 @@ async def main(complex_mode: bool = False):
     for scenes in all_scenes_by_scenario:
         all_scenes.extend(scenes)
 
-    if len(all_scenes) != 0:
-        print(f"\nScene generation completed. Total scenes generated: {len(all_scenes)}")
+    if len(all_scenes) == 0:
+        print("\nNo scenes generated. Exiting.")
+    elif len(all_scenes) == total_samples:
+        print(f"\nScene generation completed successfully! Total scenes generated: {total_samples}")
         print(f"Scenes saved to: {generated_scenes_subdir}")
-        llm_client.print_token_statistics()
         print(f"\nTo generate dialogues, run{' for complex mode' if complex_mode else ''}:")
         print(f"  python dialogue_synthesis.py -i {generated_scenes_subdir}{' -c' if complex_mode else ''}")
     else:
-        print("No scenes generated. Exiting.")
+        print(f"\nSome scenes are FAILED.")
+        print(f"Total scenes generated: {len(all_scenes)}/{total_samples}")
+        print(f"Scenes saved to: {generated_scenes_subdir}")
+        print(f"\nTo generate dialogues, run{' for complex mode' if complex_mode else ''}:")
+        print(f"  python dialogue_synthesis.py -i {generated_scenes_subdir}{' -c' if complex_mode else ''}")
+
+    llm_client.print_token_statistics()
 
 def run_main(complex_mode: bool = False):
     """运行异步主函数的入口"""

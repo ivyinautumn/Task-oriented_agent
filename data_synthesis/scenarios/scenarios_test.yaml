@@ -1,0 +1,36 @@
+- name: "house_hunting"
+  description: "A user is looking to rent an apartment or house, but current listings don't meet their specific requirements (e.g., location, budget, amenities). The agent can sets a reminder to notify the user when a better option is available."
+  external_info_key: "rental_info"
+  entity_placeholders:
+    property_type: ["apartment", "studio", "commercial housing", "villa"]
+    rent_type: ["shared rental", "entire rental"]
+    location: ["in downtown", "near the shopping mall", "in the suburbs", "near subway station"]
+    budget: ["3000", "5000", "8000", "12000"]
+    pay_method: ["One month deposit and three months' rent in advance", "One month deposit and one month rent in advance", "One month deposit and six months' rent in advance"]
+    amenity: ["parking space", "public gym", "private bathroom", "balcony facing south", "elevator"]
+  rejection_reason_template: ["The price is a bit high. I need something under {budget} per month.", "The house's infrastructure is too poor, and I hope it has {amenity}.", "The pay method is not suitable for me. I need one month deposit and one month rent in advance."]
+
+- name: "car_purchase"
+  description: "A user wants to buy a used car but hasn't found one with the right balance of price, mileage, and condition. The agent can sets a reminder to notify the user when a better option is available."
+  external_info_key: "car_info"
+  entity_placeholders:
+    car_type: ["SUV", "sedan", "hatchback", "pickup truck", "sports car"]
+    brand: ["Toyota", "Honda", "BMW", "Tesla", "Ford"]
+    fuel_type: ["oil-driven", "electric-driven", "hybrid-driven"]
+    max_mileage: ["30,000 km", "50,000 km", "80,000 km"]
+    feature: ["tilt lock", "dynamic lumbar support", "4D armrests", "advanced in-car entertainment system", "large storage space", "highway autonomous driving system"]
+    budget: ["50,000", "100,000", "200,000", "300,000"]
+  rejection_reason_template: ["Those have too much mileage. I'm looking for one with less than {max_mileage} and under {budget}.", "The functionality of recommended cars is somewhat average, and I prefer one with {feature}."]
+
+- name: "ticket_booking"
+  description: "A user wants to book tickets for a specific event (concert, sports game), but tickets are currently unavailable, sold out or overpriced. The agent can sets a reminder to notify the user when a better option is available."
+  external_info_key: "ticket_info"
+  entity_placeholders:
+    event_name: ["Classical Music Concert", "Pop Music Concert", "Rock Music Concert", "Sports Game", "Anime Convention", "Stand-Up Comedy Show"]
+    seat_zone: ["front row", "inner field", "grandstand", "VIP box"]
+    city: ["Beijing", "Shanghai", "Guangzhou", "Shenzhen", "Nanjing", "Hangzhou", "Chengdu", "HongKong"]
+    snack_service: ["free snacks", "free drinks", "free food", "free merchandise"]
+    additional_service: ["face-to-face interaction with the artist/player", "free shuttle service", "free hotel reservation", "free travel insurance", "post-performance autograph session"]
+    max_price: ["500", "1000", "2000", "2500"]
+  rejection_reason_template: ["That's way above my budget. I can only pay up to {max_price} per ticket.", "The destination is too far from me. I prefer to see the concert in {city}.", "The seat zone is not suitable for me. I prefer to see the performance in the {seat_zone}.", "The snack service is not good enough. I prefer to see the performance with {snack_service}."]
+

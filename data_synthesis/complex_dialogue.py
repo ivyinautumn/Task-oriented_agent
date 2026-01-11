@@ -31,7 +31,7 @@ class ComplexIterativeDialogueGenerator:
         self.max_retries = max_retries
         self.semaphore = asyncio.Semaphore(CONCURRENCY_CONFIG["max_concurrent_requests"])
 
-                # === 新增：速率限制控制 ===
+        # === 新增：速率限制控制 ===
         self.rate_limit_lock = asyncio.Lock()
         self.last_request_time = 0
         self.min_request_interval = CONCURRENCY_CONFIG.get("request_interval", 0)
@@ -42,6 +42,9 @@ class ComplexIterativeDialogueGenerator:
             "evaluator_user": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
             "evaluator_agent": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
         }
+
+        # 记录每种场景成功生成的正负样本数量
+        self.results_num = {"product_recommendation": [0,0], "job_search": [0,0], "flight_booking": [0,0], "unknown": [0,0]}
 
     async def _call_llm(self, prompt: str, stage: str, temperature: float = 0.7, max_tokens: int = 1500) -> Optional[str]:
         """LLM API Call wrapper"""
@@ -151,7 +154,7 @@ class ComplexIterativeDialogueGenerator:
                 history_text.append(f"[{role.upper()}]\n{content}\n")
         return "\n".join(history_text)
 
-    async def _evaluate_response(self, evaluator_template: str, response: Union[Dict, str], history: List[Dict], profile: str = None, is_user: bool = False) -> Optional[Dict]:
+    async def _evaluate_response(self, quality_control_template: str, response: Union[Dict, str], history: List[Dict], profile: str = None, is_user: bool = False) -> Optional[Dict]:
         """Generic evaluation method"""
         history_str = self._format_dialogue_history("user" if is_user else "agent", history)
         if is_user:
@@ -160,18 +163,18 @@ class ComplexIterativeDialogueGenerator:
             response_str = json.dumps(response, indent=2, ensure_ascii=False)
         
         if is_user:
-            prompt = evaluator_template.format(
+            prompt = quality_control_template.format(
                 user_profile=profile,
                 dialogue_history=history_str,
                 user_response=response_str
             )
-            stage = "evaluator_user"
+            stage = "quality_control_user"
         else:
-            prompt = evaluator_template.format(
+            prompt = quality_control_template.format(
                 dialogue_history=history_str,
                 agent_response=response_str
             )
-            stage = "evaluator_agent"
+            stage = "quality_control_agent"
 
         raw_result = await self._call_llm(prompt, stage=stage, temperature=0.3)
         if not raw_result: return None
@@ -227,6 +230,16 @@ class ComplexIterativeDialogueGenerator:
         print(f"  Total Tokens:            {total_all:,}")
         print("="*70 + "\n")
 
+        with open(f"{project_root}/token_consumption.txt", "a") as f:
+            f.write("\n" + "="*45 + "\n")
+            f.write("COMPLEX DIALOGUES GENERATION TOKEN USAGE STATISTICS\n")
+            f.write("="*45 + "\n")
+            input_cost = total_prompt /1000000 * 14.4
+            output_cost = total_completion /1000000 * 57.6
+            f.write(f"Total Prompt Tokens:     {total_prompt:,}, cost: {input_cost:.2f} ¥\n")
+            f.write(f"Total Completion Tokens: {total_completion:,} cost: {output_cost:.2f} ¥\n")
+            f.write(f"Total Cost: {input_cost + output_cost:.2f} ¥\n")
+
     async def generate_turn(self, role: str, scene_data: Dict, history: List[Dict], turn_num: int) -> Optional[str]:
         """
         Generate a single turn
@@ -238,7 +251,7 @@ class ComplexIterativeDialogueGenerator:
             turn_num: Turn number
         """
         template = ComplexPromptTemplates.USER_SIMULATOR if role == "user" else ComplexPromptTemplates.AGENT_SIMULATOR
-        eval_template = ComplexPromptTemplates.EVALUATOR_USER if role == "user" else ComplexPromptTemplates.EVALUATOR_AGENT
+        quality_control_template = ComplexPromptTemplates.EVALUATOR_USER if role == "user" else ComplexPromptTemplates.EVALUATOR_AGENT
         
         for attempt in range(self.max_retries):
             print(f"  Generating {role} turn (Attempt {attempt+1})...")
@@ -270,13 +283,15 @@ class ComplexIterativeDialogueGenerator:
                 response_json = response_text
             if not response_json: continue
             
+            # --------To show the response for debugging--------
             # print("\n" + "="*30)
             # print(response_json)
             # print("="*30 + "\n")
+            # --------------------------------------------------
 
             # Evaluate
             eval_result = await self._evaluate_response(
-                eval_template, response_json, history, 
+                quality_control_template, response_json, history, 
                 profile=scene_data.get('user_profile'), is_user=(role=="user")
             )
             
@@ -342,6 +357,8 @@ class ComplexIterativeDialogueGenerator:
                 conversations.append({"role": "assistant", "content": json.dumps(response_data, ensure_ascii=False)})
                 
                 # Analyze Agent Action
+                if not response_data:
+                    return {'status': 'FAILED'}
                 action = response_data.get("proactive_action")
                 
                 if action == "INFO_RETRIEVAL":
@@ -382,8 +399,8 @@ class ComplexIterativeDialogueGenerator:
         3. Second reminder phase (positive and negative branches)
         """
         self.quality_record_file = quality_record_file
-        
-        print(f"\n=== Processing Complex Scene: {scene_data.get('scenario_name', 'unknown')} ===")
+        scenario_name = scene_data.get('scenario_name', 'unknown')
+        print(f"\n=== Processing Complex Scene: {scenario_name} ===")
         
         # --- Phase 1: First Reminder (Positive Only) ---
         conversations = []
@@ -408,6 +425,12 @@ class ComplexIterativeDialogueGenerator:
         ack_resp = await self.generate_turn("user", scene_data, conversations, turn_num=len(conversations)+1)
         if ack_resp:
             conversations.append({"role": "user", "content": ack_resp})
+        
+        # Allow agent to respond to user's acknowledgement
+        # The content is like "You're welcome. I'll keep an eye out for any options that meet your needs."
+        agent_resp = await self.generate_turn("agent", scene_data, conversations, turn_num=len(conversations)+1)
+        if agent_resp:
+            conversations.append({"role": "assistant", "content": json.dumps(agent_resp, ensure_ascii=False)})
         
         # --- First Trigger (Positive) ---
         print(f"\n--- First Trigger: Positive ---")
@@ -455,6 +478,12 @@ class ComplexIterativeDialogueGenerator:
         if ack_resp2:
             conversations.append({"role": "user", "content": ack_resp2})
         
+        # Allow agent to respond to user's acknowledgement
+        # The content is like "You're welcome. I'll keep an eye out for any options that meet your updated needs."
+        agent_resp2 = await self.generate_turn("agent", scene_data, conversations, turn_num=len(conversations)+1)
+        if agent_resp2:
+            conversations.append({"role": "assistant", "content": json.dumps(agent_resp2, ensure_ascii=False)})
+        
         # --- Phase 3: Second Reminder Branches ---
         dialogue_results = []
         
@@ -475,7 +504,8 @@ class ComplexIterativeDialogueGenerator:
         await self._run_conversation_loop(conv_pos, scene_data, break_on_reminder=False, initial_role="assistant")
         
         if conv_pos[-1]['role'] == 'assistant' and json.loads(conv_pos[-1]['content'])['proactive_action'] == 'COMPLETE_TASK':
-            dialogue_results.append({"conversations": [{"role": "system", "content": GENERATION_SYSTEM_PROMPT}] + conv_pos})
+            dialogue_results.append({"conversations": conv_pos, "system": GENERATION_SYSTEM_PROMPT})
+            self.results_num[scenario_name][0] += 1
         else:
             print("\n[Warning] POSITIVE BRANCH: Failed to reach COMPLETE_TASK state.\n")
         
@@ -494,16 +524,16 @@ class ComplexIterativeDialogueGenerator:
         await self._run_conversation_loop(conv_neg, scene_data, break_on_reminder=False, initial_role="assistant")
         
         if conv_neg[-1]['role'] == 'assistant' and json.loads(conv_neg[-1]['content'])['proactive_action'] == 'KEEP_SILENT':
-            dialogue_results.append({"conversations": [{"role": "system", "content": GENERATION_SYSTEM_PROMPT}] + conv_neg})
+            dialogue_results.append({"conversations": conv_neg, "system": GENERATION_SYSTEM_PROMPT})
+            self.results_num[scenario_name][1] += 1
         else:
             print("\n[Warning] NEGATIVE BRANCH: Failed to reach KEEP_SILENT state.\n")
 
         return dialogue_results
 
-
 async def generate_complex_dialogues_iteratively(scenes: List[Dict], quality_record_file: str) -> List[Dict]:
     """Entry point for processing multiple complex scenes"""
-    generator = ComplexIterativeDialogueGenerator(max_retries=3)
+    generator = ComplexIterativeDialogueGenerator(max_retries=2)
     all_dialogues = []
     
     # 创建任务列表
@@ -518,15 +548,20 @@ async def generate_complex_dialogues_iteratively(scenes: List[Dict], quality_rec
     # 使用 asyncio.gather 并发执行所有任务
     # 进度条提示
     try:
-        results = await asyncio.gather(*tasks)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
     except Exception as e:
         print(f"Critical Error in batch generation: {e}")
-        results = []
+        # results = []
 
     # 展平结果 (因为每个 session 返回的是一个 list of dialogues)
     for res in results:
         all_dialogues.extend(res)
     
+    # Print results number
+    print("Successfully generated results number:")
+    for scenario_name, nums in generator.results_num.items():
+        print(f"Scenario: {scenario_name}, Positive: {nums[0]}, Negative: {nums[1]}")
+
     # Print token usage statistics
     generator.print_token_statistics()
             

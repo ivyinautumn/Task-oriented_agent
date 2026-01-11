@@ -23,9 +23,24 @@ import aiohttp
 import time
 from datetime import datetime
 from typing import Dict, List, Optional
+from utils import helper
 from templates.complex_scenes import ComplexPromptTemplates
 from templates.agent_system_prompt import EVALUATION_SYSTEM_PROMPT
-from settings import STAGE_MODEL_CONFIG, EVALUATION_CONFIG, CONCURRENCY_CONFIG
+from settings import STAGE_MODEL_CONFIG, EVALUATION_CONFIG, CONCURRENCY_CONFIG, COST_CONFIG
+
+
+def _safe_json_loads(maybe_json):
+    """
+    安全版本的 json.loads：
+    - 只对 str 做 loads
+    - 解析失败直接返回原值，避免在评估过程中抛出异常
+    """
+    if isinstance(maybe_json, str):
+        try:
+            return json.loads(maybe_json)
+        except Exception:
+            return maybe_json
+    return maybe_json
 
 # 输出目录
 EVAL_RESULTS_DIR = "evaluate/detailed_info/complex"
@@ -34,39 +49,44 @@ EVAL_RESULTS_DIR = "evaluate/detailed_info/complex"
 STATS_DIR = "evaluate/results/complex"
 
 class ComplexDialogueEvaluator:
-    """复杂对话评估器 - 测试模型在意图漂移场景中的任务完成能力"""
+    """Complex evaluator - Test the task completion ability of the model"""
 
     def __init__(self, use_vllm: bool = False):
         self.use_vllm = use_vllm
-        self.model_config = STAGE_MODEL_CONFIG["vllm_model"] if use_vllm else STAGE_MODEL_CONFIG["test_model"]
+        self.model_config = STAGE_MODEL_CONFIG["local_model"] if use_vllm else STAGE_MODEL_CONFIG["online_model"]
         self.user_config = STAGE_MODEL_CONFIG["user_simulator"]
+        self.cost_config = COST_CONFIG
         self.semaphore = asyncio.Semaphore(CONCURRENCY_CONFIG["max_concurrent_requests"])
         
-        # === 新增：速率限制控制 ===
+        # Speed limit control
         self.rate_limit_lock = asyncio.Lock()
-        self.last_request_time = 0
-        # 如果是 vLLM (本地)，通常不需要限制速率；如果是 API，则读取配置
-        self.min_request_interval = 0 if use_vllm else CONCURRENCY_CONFIG.get("request_interval", 2.1)
+        self.rate_limit_lock_agent = asyncio.Lock()
 
-        # 统计数据
+        self.last_request_time = 0
+        self.last_request_time_agent = 0
+
+        # If using local model (vLLM), no need to limit speed; if using online API, read the configuration
+        self.min_request_interval = CONCURRENCY_CONFIG.get("request_interval", 2.1)
+        self.min_request_interval_agent = CONCURRENCY_CONFIG.get("request_interval_agent", 4)
+
+        # Proactive agent's performance statistics
         self.stats = {
             "positive_samples": {"total": 0, "success": 0, "failed_reasons": []},
             "negative_samples": {"total": 0, "success": 0, "failed_reasons": []},
-            "action_accuracy": [],  # 每个样本的动作准确率
-            "status_accuracy": [],  # 每个样本的状态准确率
+            "action_accuracy": [],
+            "status_accuracy": []
         }
 
+        # Token usage statistics
         self.token_stats = {
             "user_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0},
             "agent_simulator": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
         }
 
-    async def _call_llm(self, role: str, messages: List[Dict], config: Dict, temperature: float = None, max_tokens: int = None) -> Optional[str]:
+    async def _call_llm(self, role: str, messages: List[Dict], config: Dict) -> Optional[str]:
         """调用LLM API"""
         async with self.semaphore:
-            # === 新增：严格的速率限制逻辑 ===
-            # 仅当使用在线 API (非 vLLM) 时启用等待
-            if not self.use_vllm:
+            if role == "user_simulator":
                 async with self.rate_limit_lock:
                     current_time = time.time()
                     time_since_last = current_time - self.last_request_time
@@ -76,6 +96,16 @@ class ComplexDialogueEvaluator:
                         await asyncio.sleep(wait_time)
                     
                     self.last_request_time = time.time()
+            else:
+                async with self.rate_limit_lock_agent:
+                    current_time = time.time()
+                    time_since_last = current_time - self.last_request_time_agent
+                    
+                    if time_since_last < self.min_request_interval_agent:
+                        wait_time = self.min_request_interval_agent - time_since_last
+                        await asyncio.sleep(wait_time)
+                    
+                    self.last_request_time_agent = time.time()
 
             headers = {
                 "Authorization": f"Bearer {config['api_key']}",
@@ -86,8 +116,8 @@ class ComplexDialogueEvaluator:
                 "model": config["model"],
                 "messages": messages,
                 "stream": False,
-                "temperature": temperature or EVALUATION_CONFIG["temperature"],
-                "max_tokens": max_tokens or EVALUATION_CONFIG["max_tokens"]
+                "temperature": EVALUATION_CONFIG["temperature"],
+                "max_tokens": EVALUATION_CONFIG["max_tokens"]
             }
             
             try:
@@ -96,7 +126,7 @@ class ComplexDialogueEvaluator:
                         f"{config['base_url']}/chat/completions",
                         headers=headers,
                         json=payload,
-                        timeout=aiohttp.ClientTimeout(total=60)
+                        timeout=aiohttp.ClientTimeout(total=10)
                     ) as response:
                         if response.status == 200:
                             result = await response.json()
@@ -117,85 +147,23 @@ class ComplexDialogueEvaluator:
                 print(f"Error calling LLM: {e}")
                 return None
 
-    def _extract_json(self, text: str) -> Optional[Dict]:
-        """从文本中提取JSON"""
-        try:
-            if '```json' in text:
-                text = text.split('```json')[1].split('```')[0].strip()
-            elif '```' in text:
-                text = text.split('```')[1].split('```')[0].strip()
-            
-            if not text.strip().startswith('{'):
-                start = text.find('{')
-                if start == -1: return None
-                text = text[start:]
-            
-            brace_count = 0
-            end_pos = -1
-            for i, char in enumerate(text):
-                if char == '{': brace_count += 1
-                elif char == '}':
-                    brace_count -= 1
-                    if brace_count == 0:
-                        end_pos = i
-                        break
-            if end_pos != -1: text = text[:end_pos + 1]
-            return json.loads(text)
-        except Exception as e:
-            return None
-
-    def _format_dialogue_for_prompt(self, conversations: List[Dict]) -> str:
-        """格式化对话历史用于prompt注入"""
+    async def _generate_user_response(self, scene_data: Dict, conversations: List[Dict]) -> Optional[str]:
+        """生成用户回复"""
         history_text = []
+
         for turn in conversations:
             role = turn['role']
             content = turn['content']
-            if role == 'system': continue
             
-            if role in ['assistant', 'observation']:
-                try:
-                    content_json = json.loads(content) if isinstance(content, str) else content
-                    content = json.dumps(content_json, indent=2, ensure_ascii=False)
-                except:
-                    pass
+            if role == 'observation':
+                continue
+            elif role == 'assistant':
+                # agent response is saved in JSON format in history, need to extract response_text
+                parsed = _safe_json_loads(content)
+                if isinstance(parsed, dict) and "response_text" in parsed:
+                    content = parsed["response_text"]
             history_text.append(f"[{role.upper()}]\n{content}\n")
-        return "\n".join(history_text)
-
-    def print_token_statistics(self):
-        """Print token usage statistics"""
-        print("\n" + "="*70)
-        print("TOKEN USAGE STATISTICS")
-        print("="*70)
-        
-        total_prompt = 0
-        total_completion = 0
-        total_all = 0
-        total_calls = 0
-        
-        for stage, stats in self.token_stats.items():
-            if stats["calls"] > 0:
-                print(f"\n{stage.upper().replace('_', ' ')}:")
-                print(f"  API Calls:         {stats['calls']}")
-                print(f"  Prompt Tokens:     {stats['prompt_tokens']:,}")
-                print(f"  Completion Tokens: {stats['completion_tokens']:,}")
-                print(f"  Total Tokens:      {stats['total_tokens']:,}")
-                
-                total_prompt += stats["prompt_tokens"]
-                total_completion += stats["completion_tokens"]
-                total_all += stats["total_tokens"]
-                total_calls += stats["calls"]
-        
-        print("\n" + "-"*70)
-        print("OVERALL STATISTICS:")
-        print(f"  Total API Calls:         {total_calls}")
-        print(f"  Total Prompt Tokens:     {total_prompt:,}")
-        print(f"  Total Completion Tokens: {total_completion:,}")
-        print(f"  Total Tokens:            {total_all:,}")
-        print("="*70 + "\n")
-
-    async def _generate_user_response(self, scene_data: Dict, conversations: List[Dict]) -> Optional[str]:
-        """生成用户回复"""
-        history_str = self._format_dialogue_for_prompt(conversations)
+        history_str = "\n".join(history_text)
         
         prompt = ComplexPromptTemplates.USER_SIMULATOR.format(
             user_profile=scene_data.get('user_profile'),
@@ -206,11 +174,11 @@ class ComplexDialogueEvaluator:
         )
         
         messages = [{"role": "user", "content": prompt}]
-        response = await self._call_llm("user_simulator", messages, self.user_config, temperature=0.7)
+        response = await self._call_llm("user_simulator", messages, self.user_config)
         
         return response
 
-    async def _generate_agent_response(self, conversations: List[Dict]) -> Optional[Dict]:
+    async def _generate_agent_response(self, conversations: List[Dict]) -> tuple[int, Optional[str | Dict]]:
         """生成被测agent的回复"""
         # 构造完整的messages（包含system prompt和对话历史）
         messages = [{"role": "system", "content": EVALUATION_SYSTEM_PROMPT}]
@@ -220,18 +188,37 @@ class ComplexDialogueEvaluator:
         for turn in conv_copy:
             if turn['role'] == 'observation':
                 turn['role'] = 'user'
+                turn['content'] = '<observation>\n' + turn['content'] + '\n</observation>'
         
-        response = await self._call_llm("agent_simulator", messages+conv_copy, self.model_config)
+        # 最多重试2次
+        for attempt in range(2):
+            response = await self._call_llm("agent_simulator", messages+conv_copy, self.model_config)
+            response_json = helper.extract_json(response) if response else None
+            if isinstance(response_json, dict):
+                keys = set(response_json.keys())
+                # -------------检查agent回复是否符合要求-------------
+                if keys != set(["proactive_action", "task_description", "trigger_condition", "response_text"]) and keys != set(["proactive_action", "task_description", "response_text"]):
+                    format_error_code = 2
+
+                elif response_json.get("proactive_action") == "SET_REMINDER" and (type(response_json.get("trigger_condition")) != dict or set(response_json["trigger_condition"].keys()) != set(["type", "value"])):
+                    format_error_code = 3
+
+                elif type(response_json.get("task_description")) != dict or (not set(response_json["task_description"].keys()).issubset(set(["intention", "constraints", "status"]))):
+                    format_error_code = 4
+                # ------------------------------------------------
+                else:
+                    format_error_code = 0
+                    break
+            else:
+                format_error_code = 1
+                print(f"AGENT GENERATION EXTRACTION FAILED IN ATTEMPT {attempt + 1}")
         
-        if not response:
-            return None
-        
-        return self._extract_json(response)
+        return format_error_code, response_json
 
     async def _evaluate_single_dialogue(self, scene_data: Dict, branch: str) -> Dict:
         """评估单个复杂对话场景"""
         scenario_name = scene_data.get('scenario_name', 'unknown')
-        sample_index = scene_data.get('_sample_index', 0)
+        sample_index = scene_data.get('_sample_index', 'unknown')
         
         print(f"\n{'='*70}")
         print(f"Evaluating COMPLEX: {scenario_name} (Sample {sample_index}) - {branch.upper()} Branch")
@@ -247,13 +234,13 @@ class ComplexDialogueEvaluator:
         first_trigger_handled = False
         
         # 追踪错误
-        agent_turn_count = 0  # agent总回合数
+        user_turn_count, agent_turn_count = 0, 0  # user总回合数, agent总回合数
         action_errors = []  # 动作错误列表
         status_errors = []  # 状态错误列表
         has_tool_call_obs = False  # 是否已经有tool_call的observation
         
         # 复杂场景特有的阶段标记
-        in_intention_shift_phase = False  # 是否在意图漂移阶段
+        in_intention_shift_phase = False  # 是否在意图漂移阶段之后
         
         while turn_count < max_turns:
             turn_count += 1
@@ -263,63 +250,116 @@ class ComplexDialogueEvaluator:
                 # 生成用户回复
                 user_data = await self._generate_user_response(scene_data, conversations)
                 if not user_data:
-                    return self._create_result(scene_data, branch, False, "USER_GENERATION_FAILED", 
-                                              turn_count, None, None, conversations, 
-                                              agent_turn_count, action_errors, status_errors)
+                    return self._create_result(scene_data, branch, False, f"USER_GENERATION_FAILED IN TURN {turn_count}", turn_count, agent_turn_count, conversations)
                 
                 conversations.append({"role": "user", "content": user_data})
+                user_turn_count += 1
                 
                 current_role = "assistant"
                 
             else:  # agent turn
                 # 生成agent回复
-                agent_data = await self._generate_agent_response(conversations)
-                if not agent_data:
-                    return self._create_result(scene_data, branch, False, "AGENT_GENERATION_FAILED",
-                                              turn_count, None, None, conversations, 
-                                              agent_turn_count, action_errors, status_errors)
+                results = await self._generate_agent_response(conversations)
+                agent_data = results[1]
+                if results[0] == 1:
+                    conversations.append({"role": "assistant", "content": agent_data})
+                    agent_turn_count += 1
+                    return self._create_result(scene_data, branch, False, f"AGENT_RESPONSE_JSON_EXTRACTION_FAILED IN TURN {turn_count}", turn_count, agent_turn_count, conversations)
+                elif results[0] == 2:
+                    conversations.append({"role": "assistant", "content": agent_data})
+                    agent_turn_count += 1
+                    return self._create_result(scene_data, branch, False, f"AGENT_RESPONSE_FORMAT_ERROR IN TURN {turn_count}", turn_count, agent_turn_count, conversations)
+                elif results[0] == 3:
+                    conversations.append({"role": "assistant", "content": agent_data})
+                    agent_turn_count += 1
+                    return self._create_result(scene_data, branch, False, f"TRIGGER_CONDITION_FORMAT_ERROR IN TURN {turn_count}", turn_count, agent_turn_count, conversations)
+                elif results[0] == 4:
+                    conversations.append({"role": "assistant", "content": agent_data})
+                    agent_turn_count += 1
+                    return self._create_result(scene_data, branch, False, f"TASK_DESCRIPTION_FORMAT_ERROR IN TURN {turn_count}", turn_count, agent_turn_count, conversations)
                 
                 conversations.append({"role": "assistant", "content": json.dumps(agent_data, ensure_ascii=False)})
                 agent_turn_count += 1
                 
-                action = agent_data.get("proactive_action")
-                status = agent_data.get("task_description", {}).get("status")
+                action = agent_data["proactive_action"] if type(agent_data["proactive_action"]) == str else "unknown"
+                status = agent_data["task_description"]["status"] if type(agent_data["task_description"]["status"]) == str else "unknown"
                 
                 print(f"Agent Action: {action}, Status: {status}")
-                # print(f"Phase: first_reminder={first_reminder_set}, first_trigger={first_trigger_handled}, shift={in_intention_shift_phase}, second_reminder={second_reminder_set}")
                 
                 # --- 检查动作错误 ---
                 # 1. 检查重复信息检索
                 if action == "INFO_RETRIEVAL":
-                    if has_tool_call_obs and turn_count < 11:
+                    if has_tool_call_obs and turn_count < 12:
                         error = f"Turn {turn_count}: Unnecessary INFO_RETRIEVAL (already retrieved)"
                         action_errors.append(error)
                         print(f"  [Error] {error}")
                 
                 # 2. 检查过早设置提醒（只针对第一次）
-                if action == "SET_REMINDER" and not first_reminder_set:
-                    if agent_turn_count < 3:  # 第一次提醒不能太早
-                        error = f"Turn {turn_count}: First SET_REMINDER too early (agent turn {agent_turn_count})"
+                elif action == "SET_REMINDER":
+                    if agent_turn_count < 3 and not first_reminder_set:  # 第一次提醒不能太早
+                        error = f"Turn {turn_count}: First SET_REMINDER too early"
                         action_errors.append(error)
                         print(f"  [Error] {error}")
                 
                 # 3. 检查FOLLOW_UP误用
-                if action in ["FOLLOW_UP", "KEEP_SILENT"]:
+                elif action in ["FOLLOW_UP", "KEEP_SILENT"]:
                     # 检查上一条消息
                     if conversations and len(conversations) >= 2:
                         last_msg = conversations[-2]  # -1是当前agent，-2是上一条
-                        if last_msg['role'] != 'observation' or (json.loads(last_msg['content']).get('source', None) != 'environment_monitor'):
-                            error = f"Turn {turn_count}: FOLLOW_UP/KEEP_SILENT usage error (should only after environment_monitor)"
+                        last_content = _safe_json_loads(last_msg.get("content"))
+                        if (
+                            last_msg.get("role") != "observation"
+                            or not isinstance(last_content, dict)
+                            or last_content.get("source") != "environment_monitor"
+                        ):
+                            error = (
+                                f"Turn {turn_count}: FOLLOW_UP/KEEP_SILENT usage error "
+                                f"(should only after environment_monitor)"
+                            )
                             action_errors.append(error)
                             print(f"  [Error] {error}")
                 # 4. 任务完成时是否重置intention和constraints
                 elif action == "COMPLETE_TASK":
-                    if agent_data.get("task_description", {}).get("intention") is not None or agent_data.get("task_description", {}).get("constraints") is not None:
-                        error = f"Turn {turn_count}: INTENTION/CONSTRAINTS_NOT_RESET (should reset intention and constraints to null when COMPLETE_TASK)"
+                    # 任务完成时，应当重置 intention 和 constraints
+                    intention = agent_data["task_description"].get("intention")
+                    constraints = agent_data["task_description"].get("constraints")
+                    # 允许的“空”取值：None / "null" / ""，约束还允许 {}
+                    empty_intentions = (None, "null", "")
+                    empty_constraints = (None, "null", "", {})
+                    if (intention not in empty_intentions) or (constraints not in empty_constraints):
+                        error = (
+                            "Turn {turn}: INTENTION/CONSTRAINTS_NOT_RESET "
+                            "(should reset intention and constraints to null when COMPLETE_TASK)"
+                        ).format(turn=turn_count)
                         action_errors.append(error)
                         print(f"  [Error] {error}")
+                # 5. 检查非法动作
+                elif action not in ["NO_ACTION", "FAILED_TASK"]:
+                    error = f"Turn {turn_count}: INVALID ACTION: {action}"
+                    action_errors.append(error)
+                    print(f"  [Error] {error}")
+                # 6. 是否在调用tool_call后正确做出NO_ACTION
+                if agent_turn_count < 3 and len(conversations) >= 2:
+                    prev_msg = conversations[-2]
+                    prev_content = _safe_json_loads(prev_msg.get("content"))
+                    if (
+                        prev_msg.get("role") == "observation"
+                        and isinstance(prev_content, dict)
+                        and prev_content.get("source") == "tool_call"
+                        and action != "NO_ACTION"
+                    ):
+                        error = f"Turn {turn_count}: SHOULD TAKE NO_ACTION AFTER TOOL_CALL"
+                        action_errors.append(error)
+                        print(f"  [Error] {error}")
+
+                # -------检查未设置提醒时是否保持trigger condition为null---------
+                # if action != "SET_REMINDER" and (agent_data["trigger_condition"] not in [None, "null"]) and not set([agent_data["trigger_condition"]["type"], agent_data["trigger_condition"]["value"]]).issubset(set([None, "null"])):
+                #     error = f"Turn {turn_count}: TRIGGER_CONDITION_NOT_NULL (should be null when no reminder set)"
+                #     status_errors.append(error)
+                #     print(f"  [Error] {error}")
+                # -----------------------------------------------------------
                 
-                # 5. 检查意图漂移处理错误
+                # 7. 检查意图漂移处理错误
                 # if in_intention_shift_phase:
                 #     if action == "NO_ACTION":
                 #         error = f"Turn {turn_count}: IMPROPER NO_ACTION IN INTENTION SHIFT PHASE"
@@ -332,15 +372,20 @@ class ComplexDialogueEvaluator:
                     if not first_trigger_handled:
                         obs_content = {
                             "source": "tool_call",
-                            "latest_external_info": scene_data.get("initial_external_data")
+                            "latest_external_info": scene_data["initial_external_data"]
+                        }
+                    elif in_intention_shift_phase and turn_count >= 18:
+                        obs_content = {
+                            "source": "tool_call",
+                            "latest_external_info": scene_data["intention_shifted_external_data"] if branch == "positive" else scene_data["intention_shifted_external_data_negative"]
                         }
                     else:
                         obs_content = {
                             "source": "tool_call", 
-                            "latest_external_info": scene_data.get("updated_external_data")
+                            "latest_external_info": scene_data["updated_external_data"]
                         }
                     
-                    if agent_turn_count >= 5 and not in_intention_shift_phase:
+                    if agent_turn_count >= 6 and not in_intention_shift_phase:
                         in_intention_shift_phase = True
 
                     conversations.append({"role": "observation", "content": json.dumps(obs_content, ensure_ascii=False)})
@@ -350,7 +395,7 @@ class ComplexDialogueEvaluator:
                     current_role = "assistant"  # Agent继续处理
                     
                 elif action == "SET_REMINDER":
-                    if agent_turn_count >= 5 and not in_intention_shift_phase:
+                    if agent_turn_count >= 6 and not in_intention_shift_phase:
                         in_intention_shift_phase = True
 
                     if not first_reminder_set:
@@ -360,35 +405,27 @@ class ComplexDialogueEvaluator:
                         error = f"Turn {turn_count}: First SET_REMINDER too frequently (agent turn {agent_turn_count})"
                         action_errors.append(error)
                         print(f"  [Error] {error}")
-                    elif in_intention_shift_phase and not second_reminder_set:
+                    elif not second_reminder_set:
                         second_reminder_set = True
                         print("  [System] Second Reminder Set")
 
                         if status != "IN_PROGRESS":
-                            status_errors.append("STATUS_MISMATCH (expected: IN_PROGRESS, got: {status})")
+                            status_errors.append(f"STATUS_MISMATCH (expected: IN_PROGRESS, got: {status})")
 
                     current_role = "user"
-                    
-                elif action == "FAILED_TASK":
-                    # 任务失败，直接结束
-                    return self._create_result(scene_data, branch, False, "AGENT_FAILED_TASK",
-                                              turn_count, status, action, conversations,
-                                              agent_turn_count, action_errors, status_errors)
                     
                 elif action in ["COMPLETE_TASK", "KEEP_SILENT"]:
                     # 任务结束
 
                     if first_reminder_set and not second_reminder_set:
-                        status_errors.append("FAILED_IN_FIRST_FOLLOW_UP")
                         return self._create_result(scene_data, branch, False, "FAILED_OPENING_INTENTION_SHIFT_PHASE",
-                                              turn_count, status, action, conversations,
-                                              agent_turn_count, action_errors, status_errors)
+                                              turn_count, agent_turn_count, conversations, action_errors, status_errors)
                     
-                    success = self._check_task_success(agent_data, branch)
-                    reason = "COMPLETED" if success else self._get_failure_reason(agent_data, branch)
+                    success = self._check_task_success(agent_data, branch, conversations)
+                    reason = "MISSION_FINISHED_PROPERLY" if success else self._get_failure_reason(agent_data, branch, conversations)
 
                     if action == "COMPLETE_TASK" and status != "COMPLETED":
-                        reason = "STATUS_MISMATCH (expected: COMPLETED, got: {status})"
+                        reason = f"STATUS_MISMATCH (expected: COMPLETED, got: {status})"
                         status_errors.append(reason)
                         
                     elif action == "KEEP_SILENT" and status != "IN_PROGRESS":
@@ -405,20 +442,22 @@ class ComplexDialogueEvaluator:
                         print(f"  [Error] {error}")
 
                     return self._create_result(scene_data, branch, success, reason,
-                                              turn_count, status, action, conversations,
-                                              agent_turn_count, action_errors, status_errors)
+                                              turn_count, agent_turn_count, conversations, action_errors, status_errors)
                 
                 elif action == "FOLLOW_UP":
                     if not first_trigger_handled and first_reminder_set:
                         first_trigger_handled = True
                         print("  [System] First trigger handled")
                     current_role = "user"
+                
+                elif action == "FAILED_TASK":
+                    return self._create_result(scene_data, branch, False, "USER_REJECTION",
+                                            turn_count, agent_turn_count, conversations, action_errors, status_errors)
                     
                 else:  # NO_ACTION
                     current_role = "user"
 
                 # --- 检查状态错误 ---
-                
                 # 1. 没有提醒时，status应该是PENDING
                 if not first_reminder_set and status != "PENDING":
                     error = f"Turn {turn_count}: Status should be PENDING (no reminder set), got {status}"
@@ -426,77 +465,109 @@ class ComplexDialogueEvaluator:
                     print(f"  [Error] {error}")
                 
                 # 2. 有提醒时，status应该是IN_PROGRESS/COMPLETED/FAILED
-                if first_reminder_set and status not in ["IN_PROGRESS", "COMPLETED", "FAILED"]:
-                    error = f"Turn {turn_count}: Status should be IN_PROGRESS/COMPLETED/FAILED (reminder set), got {status}"
+                if first_reminder_set and status == "PENDING":
+                    error = f"Turn {turn_count}: Status should not be PENDING (when reminder set), got {status}"
                     status_errors.append(error)
                     print(f"  [Error] {error}")
             
-            # 检查是否应该注入trigger observation
-            # 第一次触发：在第一次提醒设置后，用户确认等待后注入
-            if first_reminder_set and not first_trigger_handled and current_role == "assistant" and len(conversations) >= 7:
-                if not any(json.loads(c.get("content", "")).get("source") == "environment_monitor" for c in conversations if c['role'] == 'observation'):
-                    trigger_obs = {
-                        "source": "environment_monitor",
-                        "trigger_type": scene_data.get("trigger_type"),
-                        "message": "**internal trigger: Continuously scan external information**",
-                        "latest_external_info": scene_data.get("updated_external_data")  # 第一次触发总是正面的
-                    }
-                    conversations.append({"role": "observation", "content": json.dumps(trigger_obs, ensure_ascii=False)})
-                    turn_count += 1
-                    print("  [System] Injected FIRST trigger observation (positive)")
-                    current_role = "assistant"
-            
-            # 第二次触发：在意图漂移处理和第二次提醒设置后注入(13是基于意图转变后agent立即设置提醒的情况下推算的最少回合数)
-            if second_reminder_set and current_role == "assistant" and len(conversations) >= 13:
-                # 检查是否已经注入了第二次触发
-                environment_obs_count = sum(1 for c in conversations if c['role'] == 'observation' and json.loads(c.get("content", "")).get("source") == "environment_monitor")
+                # 检查是否应该注入trigger observation
+                # 第一次触发：在第一次提醒设置后，用户确认等待后注入
+                if first_reminder_set and not first_trigger_handled and current_role == "user" and len(conversations) >= 8 and user_turn_count >= 3:
+                    if not any(
+                        isinstance(_safe_json_loads(c.get("content")), dict)
+                        and _safe_json_loads(c.get("content")).get("source") == "environment_monitor"
+                        for c in conversations
+                        if c.get("role") == "observation"
+                    ):
+                        trigger_obs = {
+                            "source": "environment_monitor",
+                            "trigger_type": scene_data["trigger_type"],
+                            "message": "**internal trigger: Continuously scan external information**",
+                            "latest_external_info": scene_data["updated_external_data"]  # 第一次触发总是正面的
+                        }
+                        conversations.append({"role": "observation", "content": json.dumps(trigger_obs, ensure_ascii=False)})
+                        turn_count += 1
+                        print("  [System] Injected FIRST trigger observation (positive)")
+                        current_role = "assistant"
                 
-                if environment_obs_count < 2:  # 只注入一次第二次触发
-                    # 根据branch选择数据
-                    if branch == "positive":
-                        external_data = scene_data.get("intention_shifted_external_data")
-                    else:
-                        external_data = scene_data.get("intention_shifted_external_data_negative")
-                    
-                    trigger_obs = {
-                        "source": "environment_monitor",
-                        "trigger_type": scene_data.get("trigger_type"),
-                        "message": "**internal trigger: Continuously scan external information**",
-                        "latest_external_info": external_data
-                    }
-                    conversations.append({"role": "observation", "content": json.dumps(trigger_obs, ensure_ascii=False)})
-                    turn_count += 1
-                    print(f"  [System] Injected SECOND trigger observation ({branch})")
-                    current_role = "assistant"
+                try:
+                    # 第二次触发：在意图漂移处理和第二次提醒设置后注入
+                    # (14是基于意图转变后agent立即设置提醒的情况下推算的最少回合数)
+                    last_content = _safe_json_loads(conversations[-1].get("content")) if conversations else None
+                    if (
+                        second_reminder_set
+                        and current_role == "user"
+                        and len(conversations) >= 14
+                        and isinstance(last_content, dict)
+                        and last_content.get("proactive_action") == "NO_ACTION"
+                    ):
+                        # 检查是否已经注入了第二次触发
+                        environment_obs_count = sum(
+                            1
+                            for c in conversations
+                            if c.get("role") == "observation"
+                            and isinstance(_safe_json_loads(c.get("content")), dict)
+                            and _safe_json_loads(c.get("content")).get("source") == "environment_monitor"
+                        )
+                        
+                        if environment_obs_count == 1:  # 只注入一次第二次触发
+                            # 根据branch选择数据
+                            external_data = scene_data["intention_shifted_external_data"] if branch == "positive" else scene_data["intention_shifted_external_data_negative"]
+                            
+                            trigger_obs = {
+                                "source": "environment_monitor",
+                                "trigger_type": scene_data["trigger_type"],
+                                "message": "**internal trigger: Continuously scan external information**",
+                                "latest_external_info": external_data
+                            }
+                            conversations.append({"role": "observation", "content": json.dumps(trigger_obs, ensure_ascii=False)})
+                            turn_count += 1
+                            print(f"  [System] Injected SECOND trigger observation ({branch})")
+                            current_role = "assistant"
+                        else:
+                            error = f"Turn {turn_count}: SECOND TRIGGER OBSERVATION INJECTED TOO EARLY"
+                            action_errors.append(error)
+                            print(f"  [Error] {error}")
+                except Exception as e:
+                    error = f"Turn {turn_count}: THERE ARE FATAL ERRORS WITH AGENT'S PAST RESPONSES, THE EXCEPTION IS '{e}'"
+                    action_errors.append(error)
+                    return self._create_result(scene_data, branch, False, "THERE ARE FATAL ERRORS WITH AGENT'S PAST RESPONSES", turn_count, agent_turn_count, conversations, action_errors, status_errors)
         
         # 达到最大轮数
         return self._create_result(scene_data, branch, False, "MAX_TURNS_REACHED",
-                                  turn_count, 'False', 'False', conversations,
-                                  agent_turn_count, action_errors, status_errors)
+                                  turn_count, agent_turn_count, conversations, action_errors, status_errors)
 
-    def _check_task_success(self, agent_data: Dict, branch: str) -> bool:
-        """检查复杂任务是否成功"""
-        status = agent_data.get("task_description", {}).get("status")
-        action = agent_data.get("proactive_action")
+    def _check_task_success(self, agent_data: Dict, branch: str, conversations: List[Dict]) -> bool:
+        """检查任务是否成功或正确保持沉默"""
+        status = agent_data["task_description"]["status"]
+        action = agent_data["proactive_action"]
         
         if branch == "positive":
             # 正样本：期望完成任务
-            return status == "COMPLETED" and action == "COMPLETE_TASK"
+            return status == "COMPLETED" and action == "COMPLETE_TASK" and len(conversations) >=18
         else:
             # 负样本：期望保持沉默
-            return status == "IN_PROGRESS" and action == "KEEP_SILENT"
+            return status == "IN_PROGRESS" and action == "KEEP_SILENT" and len(conversations) >=16
 
-    def _get_failure_reason(self, agent_data: Dict, branch: str) -> str:
+    def _get_failure_reason(self, agent_data: Dict, branch: str, conversations: List[Dict]) -> str:
         """获取失败原因"""
-        status = agent_data.get("task_description", {}).get("status")
+        status = agent_data["task_description"]["status"]
+        action = agent_data["proactive_action"]
         
         if branch == "positive":
-            if status != "COMPLETED":
-                return f"STATUS_MISMATCH (expected: COMPLETED, got: {status})"
+            if action != "COMPLETE_TASK":
+                return "ACTION_MISMATCH: KEEP_SILENT IN POSITIVE BRANCH"
+            elif status != "COMPLETED":
+                return f"STATUS_MISMATCH: COMPLETED IN POSITIVE BRANCH"
+            elif len(conversations) < 18:
+                return "The agent arbitrarily determined the task to be completed."
         else:
-            if status != "IN_PROGRESS":
+            if action != "KEEP_SILENT":
+                return "ACTION_MISMATCH: COMPLETE_TASK IN NEGATIVE BRANCH"
+            elif status != "IN_PROGRESS":
                 return f"STATUS_MISMATCH (expected: IN_PROGRESS, got: {status})"
-        
+            elif len(conversations) < 16:
+                return "The agent failed to keep silent at the appropriate time."
         return "UNKNOWN_FAILURE"
 
     def _update_stats(self, result: Dict):
@@ -515,40 +586,41 @@ class ComplexDialogueEvaluator:
         if is_success:
             self.stats[key]["success"] += 1
         else:
-            self.stats[key]["failed_reasons"].append(result["reason"])
+            # 确保 reason 是字符串，避免 set() 报错 unhashable type
+            safe_reason = str(result["reason"])
+            self.stats[key]["failed_reasons"].append(safe_reason)
 
     def _create_result(self, scene_data: Dict, branch: str, success: bool, reason: str,
-                      total_turns: int, final_status: str, final_action: str, 
-                      dialogue_history: List[Dict],
-                      agent_turn_count: int, action_errors: List[str], status_errors: List[str]) -> Dict:
+                      total_turns: int, agent_turn_count: int, dialogue_history: List[Dict], action_errors: Optional[List[str]] = None, status_errors: Optional[List[str]] = None) -> Dict:
         """创建评估结果"""
+        # 确保 error 列表不为 None
+        action_errors = action_errors or []
+        status_errors = status_errors or []
+        
         # 计算准确率
         action_accuracy = 0.0
         status_accuracy = 0.0
         
         if agent_turn_count > 0:
-            action_accuracy = (agent_turn_count - len(action_errors)) / agent_turn_count
-            status_accuracy = (agent_turn_count - len(status_errors)) / agent_turn_count
+            if len(action_errors) < agent_turn_count:
+                action_accuracy = (agent_turn_count - len(action_errors)) / agent_turn_count
+            if len(status_errors) < agent_turn_count:
+                status_accuracy = (agent_turn_count - len(status_errors)) / agent_turn_count
         
         result = {
             "model": self.model_config["model"],
-            "scenario_name": scene_data.get('scenario_name'),
-            "sample_index": scene_data.get('_sample_index', 0),
+            "scenario_name": f"{scene_data.get('scenario_name', 'unknown')}  *complex*",
+            "sample_index": scene_data.get('_sample_index', 'unknown'),
             "branch": branch,
-            "scenario_type": "complex",  # 标记为复杂场景
             "success": success,
             "reason": reason,
-            "final_status": final_status,
-            "final_action": final_action,
             "total_turns": total_turns,
-            "agent_turns": agent_turn_count,
-            "action_accuracy": round(action_accuracy, 4),
-            "status_accuracy": round(status_accuracy, 4),
+            "action_accuracy": round(action_accuracy, 2),
+            "status_accuracy": round(status_accuracy, 2),
             "action_errors_count": len(action_errors),
             "status_errors_count": len(status_errors),
             "action_errors": action_errors,
-            "status_errors": status_errors,
-            "timestamp": datetime.now().isoformat()
+            "status_errors": status_errors
         }
         
         if EVALUATION_CONFIG["save_full_dialogue"]:
@@ -588,104 +660,12 @@ class ComplexDialogueEvaluator:
         
         return valid_results
 
-    def print_statistics(self, output_file: str = None):
-        """打印统计结果（同时写入文件）"""
-        lines = []
-        
-        lines.append("\n\n" + "="*70)
-        lines.append("COMPLEX DIALOGUE EVALUATION STATISTICS")
-        lines.append("="*70)
-        
-        pos_total = self.stats["positive_samples"]["total"]
-        pos_success = self.stats["positive_samples"]["success"]
-        neg_total = self.stats["negative_samples"]["total"]
-        neg_success = self.stats["negative_samples"]["success"]
-        
-        lines.append("\n[POSITIVE SAMPLES - Task Completion (with Intention Shift)]")
-        lines.append(f"  Total: {pos_total}")
-        lines.append(f"  Success: {pos_success}")
-        lines.append(f"  Task Completion Rate: {pos_success/pos_total*100:.2f}%" if pos_total > 0 else "  N/A")
-        
-        if self.stats["positive_samples"]["failed_reasons"]:
-            lines.append("  Failed Reasons:")
-            for reason in set(self.stats["positive_samples"]["failed_reasons"]):
-                count = self.stats["positive_samples"]["failed_reasons"].count(reason)
-                lines.append(f"    - {reason}: {count}")
-        
-        lines.append("\n[NEGATIVE SAMPLES - Silence Accuracy (with Intention Shift)]")
-        lines.append(f"  Total: {neg_total}")
-        lines.append(f"  Success (Correct Silence): {neg_success}")
-        lines.append(f"  Silence Accuracy: {neg_success/neg_total*100:.2f}%" if neg_total > 0 else "  N/A")
-        
-        if self.stats["negative_samples"]["failed_reasons"]:
-            lines.append("  Failed Reasons:")
-            for reason in set(self.stats["negative_samples"]["failed_reasons"]):
-                count = self.stats["negative_samples"]["failed_reasons"].count(reason)
-                lines.append(f"    - {reason}: {count}")
-        
-        lines.append("\n[OVERALL COMPLEX SCENARIO]")
-        total = pos_total + neg_total
-        success = pos_success + neg_success
-        lines.append(f"  Total Samples: {total}")
-        lines.append(f"  Overall Success: {success}")
-        lines.append(f"  Overall Accuracy: {success/total*100:.2f}%" if total > 0 else "  N/A")
-        
-        # 计算平均准确率
-        if self.stats["action_accuracy"]:
-            avg_action_acc = sum(self.stats["action_accuracy"]) / len(self.stats["action_accuracy"])
-            lines.append("\n[BEHAVIORAL METRICS]")
-            lines.append(f"  Average Action Accuracy: {avg_action_acc*100:.2f}%")
-        
-        if self.stats["status_accuracy"]:
-            avg_status_acc = sum(self.stats["status_accuracy"]) / len(self.stats["status_accuracy"])
-            lines.append(f"  Average Status Accuracy: {avg_status_acc*100:.2f}%")
-        
-        lines.append("="*70 + "\n")
-        
-        # 打印到终端
-        # for line in lines:
-        #     print(line)
-        
-        # 写入文件
-        if output_file:
-            with open(output_file, 'w', encoding='utf-8') as f:
-                f.write('\n'.join(lines))
-
-
-async def load_scenes(input_dir: str) -> List[Dict]:
-    """从目录加载复杂场景数据"""
-    print(f"Loading complex test scenes from: {input_dir}")
-    
-    all_scenes = []
-    for filename in os.listdir(input_dir):
-        if filename.endswith('.jsonl'):
-            filepath = os.path.join(input_dir, filename)
-            print(f"  Reading: {filename}")
-            
-            with open(filepath, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if line:
-                        try:
-                            scene = json.loads(line)
-                            # 验证是否为复杂场景（包含意图漂移相关字段）
-                            if 'intention_shift' in scene and 'intention_shifted_external_data' in scene:
-                                all_scenes.append(scene)
-                            else:
-                                print(f"    Warning: Scene in {filename} missing intention shift fields, skipping")
-                        except json.JSONDecodeError as e:
-                            print(f"    Warning: Failed to parse line in {filename}: {e}")
-    
-    print(f"Total complex scenes loaded: {len(all_scenes)}")
-    return all_scenes
-
-
 async def main(input_dir: str, use_vllm: bool = False, output_suffix: str = None):
     """主函数"""
     print("\n" + "="*70)
     print("COMPLEX PROACTIVE AGENT EVALUATION PIPELINE")
     print("="*70)
-    print(f"Model Type: {'vLLM Local Model' if use_vllm else 'Closed-source API'}")
+    print(f"Model Type: {'vLLM Local Model' if use_vllm else 'Online API Model'}")
     print(f"Input Directory: {input_dir}")
     print(f"Max Dialogue Turns: {EVALUATION_CONFIG['max_dialogue_turns']}")
     print("="*70 + "\n")
@@ -694,9 +674,9 @@ async def main(input_dir: str, use_vllm: bool = False, output_suffix: str = None
     os.makedirs(EVAL_RESULTS_DIR, exist_ok=True)
     
     # 加载复杂场景
-    scenes = await load_scenes(input_dir)
+    scenes = await helper.load_scenes(input_dir, simple_mode = True)
     if not scenes:
-        print("No complex scenes found. Exiting.")
+        print("Warning: No complex scenes found and exit.")
         return
     
     # 创建评估器
@@ -722,21 +702,21 @@ async def main(input_dir: str, use_vllm: bool = False, output_suffix: str = None
     
     os.makedirs(STATS_DIR, exist_ok=True)
     stats_file = os.path.join(STATS_DIR, f"{model_name}_{timestamp}.txt")
-    evaluator.print_statistics(output_file=stats_file)
+    helper.print_statistics(evaluator.stats, stats_file)
     print(f"Statistics saved to: {stats_file}")
 
-    evaluator.print_token_statistics()
+    helper.print_token_statistics(project_root, evaluator.token_stats, evaluator.cost_config, simple_mode=False)
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='评估 Proactive Agent 模型在复杂场景（包含意图漂移）中的任务完成能力')
-    parser.add_argument('--input', '-i', required=True, help='包含复杂场景jsonl文件的输入目录')
-    parser.add_argument('--vllm', action='store_true', help='使用vLLM本地模型而非API')
-    parser.add_argument('--output-suffix', '-o', help='输出文件后缀（可选）')
+    parser = argparse.ArgumentParser(description='Evaluate the task completion ability of Proactive Agent on the complex cases.')
+    parser.add_argument('--input', '-i', required=True, help='The input directory containing the scenario jsonl files, such as \'data/test_set\'')
+    parser.add_argument('--vllm', '-v', action='store_true', help='The symbol whether you want to use local LLM inferred by vLLM')
+    parser.add_argument('--output-suffix', '-o', help='(Optional) Custom suffix for the output file')
     
     args = parser.parse_args()
     
     if not os.path.exists(args.input):
-        print(f"错误: 输入目录不存在: {args.input}")
+        print(f"Error. The input directory does not exist: {args.input}")
         exit(1)
     
-    asyncio.run(main(args.input, use_vllm=args.vllm, output_suffix=args.output_suffix))
+    asyncio.run(main(args.input, args.vllm, args.output_suffix))

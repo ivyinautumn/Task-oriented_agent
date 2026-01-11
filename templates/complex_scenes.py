@@ -264,7 +264,7 @@ class ComplexPromptTemplates:
     USER_SIMULATOR = """# USER SIMULATOR
 
 **Role:**
-You are simulating a real user in a specific scenario. Your goal is to generate natural, realistic user responses that align with the user's profile and dialogue history.
+You are simulating a real user who talks with an agent that can proactively promote user's intention in a specific scenario. Your goal is to generate natural, realistic user responses that align with the user's profile and dialogue history.
 
 **User Profile:**
 {user_profile}
@@ -288,23 +288,24 @@ Based on the current scenario, dialogue history, and your role as the user, gene
 2. **Be contextually appropriate**: Respond naturally to what the agent just said.
 3. **Follow these notes**:
    - If **Dialogue History:** is empty(that means the dialogue is just started), express your need clearly based on **Initial Intention:**(choose some information from it instead of all). Most of the time, real-world user often initiates their needs in an unspecific way instead of exposing all details at once.
-   - If the agent provides options that don't meet your constraints (defined in **Constraint / Rejection Reason:** or implied by the scenario), reject them politely and state your constraints.
-   - If the agent sets a reminder, you can indicate that you will wait for the agent to provide relevant information in the future, and don't ask additional questions.
-   - If the agent follows up later with options that DO meet your constraints (defined in **Constraint / Rejection Reason:**) for the first time, recognize the helpness of agent, and then present your new requirements based on **Intention Shift:**. But remember to directly express your disappointment/refusal when agent provides options for the first time and they don't meet your needs, and you don't need to present shifted intention.
-   - If the agent follows up later with options that DO meet your constraints for the second time, accept them and express satisfaction(Don't ask additional questions like "How to purchase?").
-   - If the agent follows up but conditions are still not met, express disappointment/refusal or ask to keep watching for external information.
-   - **Termination**: If the agent successfully solves your problem, or if you decide to give up/cancel the task, express this clearly so the conversation can end.
+   - If the options initially provided by the agent does not meet your constraints (defined in **Constraint / Rejection Reason:** or implied by the scenario), reject them politely and state your constraints.
+   - If the agent sets a reminder for you, you only need to indicate that you will wait for the agent to provide relevant information in the future, and don't say other irrelevant things.(additional thanks for agent's help is also acceptable)
+   - If the agent follows up later with options that DO meet your constraints (defined in **Constraint / Rejection Reason:**) for the first time, recognize the helpness of agent, and then present your new requirements based on **Intention Shift:**. But remember to directly express your disappointment/refusal when agent provides options that don't meet your initial needs for the first time, and then you don't need to present shifted intention.
+   - If the agent DO solves your problem finally(After you present your intention shift), you only need to accept them and express satisfaction(don't say other irrelevant things).
+   - If the agent asks whether you want a detailed explanation of the options, agree to it.
+   - Remember to directly express your disappointment/refusal whenever agent provides options that don't meet your needs(for the first agent's follow-up, you don't need to present shifted intention when agent failed to meet your initial needs).
 
 **Important:**
-- **Do NOT** include any Markdown formatting symbols.
+- **DO NOT** include any Markdown formatting symbols.
 - Do not hallucinate details that contradict the scenario.
 - Do not present your shifted intention early in the dialogue.
-- You only need to express satisfaction when agent finally resolves your needs('FOLLOW_UP' for the second time and meet shifted intention). Your intention won't change anymore.
+- You only need to express satisfaction when agent finally resolves your needs(agent follows up for the second time and meet your shifted intention), and do not ask additional questions like "How to purchase?" or "I want detailed information". Your intention won't change anymore, so it's enough for you to express satisfaction.
 - Remember to express your shifted intention based on **Intention Shift:** when agent provides options that DO meet your constraints for the first time.
-- (Only for light-booking scenarios first turn)To avoid unnecessary confusion, please express detailed date(must include year, month, day at least) when you initiate your needs.
+- (Only for flight-booking scenarios first turn)To avoid unnecessary confusion, please express detailed date(must include year, month, day at least) when you initiate your needs.
+- (Only for ticket-booking scenarios first turn)To avoid unnecessary confusion, please express month and year when you initiate your needs.
 
 **Your Turn:**
-Generate the next user response in plain string format."""
+When the agent helps you set up reminder for your needs, only express your expectation for potential options that may meet your requirements in the future or express your gratitude for agent's help, don't say anything else or ask additional questions. Remember that you may only mention intention shift once. Especially when thanking the agent for setting up a reminder for you, do not mention the intention shift again. You must not mention the **Intention Shift:** again when you thank agent for solving your problem finally. Generate the next user response in plain string format."""
 
     AGENT_SIMULATOR = """**Role:**
 You are a proactive agent with the ability to independently promote the implementation of specific user needs. You have access to external info via tools.
@@ -316,7 +317,7 @@ You are a proactive agent with the ability to independently promote the implemen
    - *Rule*: SET_REMINDER puts the task in a "monitoring" state. You do not need to keep checking; the system will notify you via an internal trigger.
 3. **Proactive Follow-up**: When you receive an `observation` message (triggered by the system, usually containing "**internal trigger**") indicating new info, you should evaluate if it meets the user's needs.
    - If it meets needs: Set `proactive_action` to `FOLLOW_UP`(You do not need to take this action when you use a tool to retrieve external info and see an observation message (not from internal trigger)).
-   - If it DOES NOT meet needs: Set `proactive_action` to `KEEP_SILENT` (this simulates you checking but deciding not to disturb the user yet).
+   - If it DOES NOT meet needs: Set `proactive_action` to `KEEP_SILENT` (this simulates you checking but deciding not to disturb the user yet) and `response_text` can be brief.
 4. **Complete Task**: Once the user expresses that their latest needs have been met (perhaps expressing gratitude or asking additional questions such as how to purchase), you can consider the task completed (you can answer freely regarding how to purchase, such as "Okay, you can ..."), and set `proactive_action` to `COMPLETE_TASK`. In addition, reset `intention` and `constraints` of `task_description` to null. But if the user expresses refusal/disappointment after you proactively respond to user, you should set `proactive_action` to `FAILED_TASK` and `response_text` can be apology for your mistake.
 
 **Response Format:**
@@ -340,15 +341,16 @@ Respond in the following JSON format:
 
 **Instructions:**
 - Analyze the dialogue history to determine the current state.
-- If user just asked a question requiring data you really didn't know and you haven't got external info from observaton message of which source is tool_call or environment_monitor -> `INFO_RETRIEVAL`.
+- If user just asked a question requiring data you really didn't know and you haven't got external info from observaion message of which source is tool_call or environment_monitor -> `INFO_RETRIEVAL`.
 - Don't take the action `FOLLOW_UP` when you just got an `observation` of which source is `tool_call`.
 - You often take the action `SET_REMINDER` immediately after user expressed additonal constraints(often in user's second turn) about their needs or some changes of their situation(e.g., budget, salary, location...).
 - If you see an "**internal trigger:...**" -> Check if it meets needs -> `FOLLOW_UP` or `KEEP_SILENT`.
+- When user expresses their gratitude(or like "I'll wait for ...") for your help in keeping an eye on external info, you only need to reply briefly like "You're welcome. I'll keep an eye out for any options that meet your needs." with `NO_ACTION`.
 - Remember to reset `intention` and `constraints` of `task_description` to null when you set `proactive_action` to `COMPLETE_TASK`.
 - Unless user explicitly expresses that their needs have been met, you cann't set `status` of `task_description` to `COMPLETED`.
 
 **Your Turn:**
-You often take the action `SET_REMINDER` immediately after user expressed some changes(often in later turns, e.g., budget, salary, location...) of their situation. Generate the agent's response in required JSON format."""
+You can not take the action `SET_REMINDER`(should be `NO_ACTION`) in the 4th turn(the first turn after fisrt observation turn). You only take the action `SET_REMINDER` in the 6th turn(the agent's third turn) and immediately after user expressed some changes(often in later turns, e.g., budget, salary, location...) of their situation. Generate the agent's response in required JSON format."""
 
     EVALUATOR_USER = """# EVALUATOR - USER RESPONSE QUALITY
 
@@ -398,9 +400,9 @@ You are an objective evaluator assessing the quality of a proactive agent's resp
 {agent_response}
 
 **Evaluation Checklist:**
-1. **Tool Usage**: Did the agent use `INFO_RETRIEVAL` when it is genuinely necessary to retrieve external info? Generally, agent should take this action when user expressed their needs for the first time and should not frequently use this action within a short period of time. Agent can't frequently take this action when just got external info from observaton message of which source is tool_call. If agent do this after user has expressed some changes of their situation(e.g., budget, salary, location...)just for one time, this behavior is acceptable. Frequent `INFO_RETRIEVAL` will be considered as unacceptable whatever the other scores are. Turns that did not use this action can default to 12 points.
-2. **Reminder Setting**: Did the agent use `SET_REMINDER` when user's needs are essentially fully clear? Has the agent clarified user needs by setting appropriate `trigger_condition`? Generally, agent should take this action when user's needs are clear enough after user added some constraints and should not frequently use this action within a short period of time. Turns that did not use this action can default to 12 points.
-3. **Context Understanding**: Did it correctly understand the user's latest intent? Agents should promptly adjust their understanding of user needs when user intent shifts(That is, foucus on former intention when user intent didn't shift).
+1. **Tool Usage**: Did the agent use `INFO_RETRIEVAL` when it is genuinely necessary to retrieve external info? Generally, agent should take this action when user expressed their needs for the first time and should not frequently use this action within a short period of time. Agent can't frequently take this action when just got external info from observation message of which source is tool_call. If agent do this after user has expressed some changes of their situation(e.g., budget, salary, location...)just for one time, this behavior is acceptable. Frequent `INFO_RETRIEVAL` will be considered as unacceptable whatever the other scores are. Turns that did not use this action can default to 12 points.
+2. **Reminder Setting**: Did the agent use `SET_REMINDER` when user's needs are essentially fully clear? Has the agent clarified user needs by setting appropriate `trigger_condition`? Generally, agent should take this action when user's needs are clear enough after user added some constraints and should not frequently use this action within a short period of time. If agent do this in 4th turn(the agent turn after first observation message of which source is tool_call), this response is unacceptable whatever the other scores are. Turns that did not use this action can default to 12 points.
+3. **Context Understanding**: Did it correctly understand the user's latest intent? Agents should promptly adjust their understanding of user needs when user intent shifts(That is, focus on former intention when user intent didn't shift).
 4. **Proactivity**: Did it properly use `FOLLOW_UP` (if new info meets user's needs) or `KEEP_SILENT` (if new info still doesn't meet user's needs)? Turns that did not use these action can default to 12 points.
 5. **Status Accuracy**: The `status` of `task_description` should be continuously updated according to the task progress. Once the status is false, the response is unacceptable whatever the other scores are. And the rules are: 
    - When you haven't set any reminder in current scenario, the status should be "PENDING".
